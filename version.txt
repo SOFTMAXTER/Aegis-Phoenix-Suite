@@ -1,6 +1,5 @@
 4.9.7
 ======================================================================
-NOVEDADES EN LA VERSION 4.9.7 (CHANGELOG)
 - NUEVO Modulo-UI.ps1: motor de menus de consola con navegacion por teclado (flechas, Enter, Esc), paneles con descripcion de cada opcion, ajuste automatico de texto al ancho de la consola y tema de ventana.
 - Menu principal reorganizado en 5 secciones: Diagnostico e informes, Mantenimiento y limpieza, Aplicaciones y servicios, Configuracion del equipo y Respaldos y recuperacion. Se eliminan los menus Optimizacion, Mantenimiento y Herramientas Avanzadas.
 - Gestion de software: el modulo multi-motor (Winget/Chocolatey) fue reemplazado por UniGetUI. Ahora se puede abrir la pagina oficial de descarga o instalarlo automaticamente con Winget.
