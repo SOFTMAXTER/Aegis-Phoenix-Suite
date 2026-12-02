@@ -39,7 +39,7 @@
 
 #>
 
-$script:Version = "4.9.6"
+$script:Version = "4.9.7"
 $script:AegisScriptRoot = $PSScriptRoot
 $script:logDir = $null
 $script:logFile = $null
