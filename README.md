@@ -21,13 +21,6 @@ Fue creado para administradores de TI, técnicos de soporte y entusiastas de Win
 * **Enumeración Segura de Archivos**: Respaldos, Reubicación de carpetas y Limpieza omiten puntos de reparse y recopilan los errores de acceso; Robocopy maneja correctamente las rutas raíz.
 * **Núcleo más Robusto**: Sesión de log inicializada de forma centralizada, liberación segura del mutex de instancia única y funciones compartidas (selector de carpetas, instantáneas de servicios, reinicio del Explorador) movidas al script principal.
 
-### Novedades de Versiones Anteriores
-
-* **Monitoreo de Eventos en Tiempo Real (Experimental)**: Nuevo modo dentro del Analizador de Eventos que muestra en vivo los eventos del sistema a medida que ocurren, con filtros por nivel de severidad, registros a monitorear y duración configurable.
-* **Control de Firewall por Aplicación (Menú Contextual)**: Nuevos tweaks en el Gestor de Ajustes para añadir "Bloquear en Firewall" / "Desbloquear de Firewall" al menú contextual de archivos `.exe`, ejecutados mediante un auxiliar elevado que valida la ruta y el hash del ejecutable.
-* **Limpieza Profunda de Navegadores**: Módulo dedicado para purgar cachés de Chrome, Edge, Firefox, Brave y Opera, cerrando procesos de forma segura.
-* **Interfaz Gráfica (GUI) Optimizada**: Mejoras en los gestores (Ajustes, Servicios, Inicio, Drivers, Limpieza) con estilo oscuro, tablas ordenables y renderizado `DoubleBuffered` para evitar parpadeos.
-
 ## Caracteristicas Principales
 
 * **Experiencia Visual Renovada**: Navegación por menús de consola principales que lanzan herramientas gráficas (Windows Forms) para una gestión detallada.
