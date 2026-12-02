@@ -1,12 +1,17 @@
-# =================================================================
+﻿# =================================================================
 #  Modulo-ServiciosTerceros
 #
 #  CONTENIDO   : Manage-ThirdPartyServices
 #  DEPENDENCIAS DEL NUCLEO (heredadas via dot-source):
-#    - Write-Log                      : registro de eventos en el log de la suite
-#    - Write-AegisJsonAtomic          : escritura atomica de archivos JSON (snapshots/config)
-#    - New-AegisOperationJournal      : abre una bitacora de auditoria para una operacion
-#    - Complete-AegisOperationJournal : cierra y guarda la bitacora de una operacion
+#    - Write-Log                         : registro de eventos en el log de la suite
+#    - Write-AegisJsonAtomic             : escritura atomica de archivos JSON (snapshots/config)
+#    - New-AegisOperationJournal         : abre una bitacora de auditoria para una operacion
+#    - Complete-AegisOperationJournal    : cierra y guarda la bitacora de una operacion
+#    - ConvertTo-AegisServiceStartupType : normaliza tipo de inicio de servicio
+#    - Get-AegisServiceExecutablePath    : resuelve binario del servicio (incluyendo \SystemRoot\)
+#    - Get-AegisServiceSnapshot          : captura estado actual del servicio
+#    - Restore-AegisServiceSnapshot      : revierte estado del servicio tras fallo
+#    - Get-AegisServiceDisableImpact     : evalua impacto de deshabilitar servicio
 #
 #  CARGA       : . "$PSScriptRoot\Modulo-ServiciosTerceros.ps1"
 #
@@ -38,20 +43,6 @@
 # Please contact softmaxter@hotmail.com for commercial licensing inquiries.
 # ==============================================================================
 
-function Get-AegisServiceExecutablePath {
-    param([AllowNull()][string]$PathName)
-    if ([string]::IsNullOrWhiteSpace($PathName)) { return $null }
-    $expanded = [Environment]::ExpandEnvironmentVariables($PathName.Trim())
-    if ($expanded.StartsWith('"')) {
-        $closingQuote = $expanded.IndexOf('"', 1)
-        if ($closingQuote -gt 1) { return $expanded.Substring(1, $closingQuote - 1) }
-    }
-    $match = [regex]::Match($expanded, '^(.*?\.exe)(?:\s|$)', 'IgnoreCase')
-    if ($match.Success) { return $match.Groups[1].Value.Trim('"') }
-    return $expanded.Split(' ')[0].Trim('"')
-}
-
-
 # =========================================================================================
 # MODULO DE GESTION DE SERVICIOS DE TERCEROS
 # =========================================================================================
@@ -74,7 +65,7 @@ function Manage-ThirdPartyServices {
     # --- 1. CONFIGURACION DEL FORMULARIO ---
     $form = New-Object System.Windows.Forms.Form
     $form.Text = "Aegis Phoenix - Servicios de Terceros (Apps)"
-    $form.Size = New-Object System.Drawing.Size(980, 700) # Un poco mas ancho para la busqueda
+    $form.Size = New-Object System.Drawing.Size(980, 725) # Espacio para barra de progreso y estado
     $form.StartPosition = "CenterScreen"
     $form.FormBorderStyle = "FixedDialog"
     $form.MaximizeBox = $false
@@ -236,6 +227,31 @@ function Manage-ThirdPartyServices {
     $btnSelectAll.FlatStyle = "Flat"
     $form.Controls.Add($btnSelectAll)
 
+    $lblStatus = New-Object System.Windows.Forms.Label
+    $lblStatus.Text = "Listo."
+    $lblStatus.Location = New-Object System.Drawing.Point(20, 628)
+    $lblStatus.AutoSize = $true
+    $lblStatus.ForeColor = [System.Drawing.Color]::Yellow
+    $form.Controls.Add($lblStatus)
+
+    $progressBar = New-Object System.Windows.Forms.ProgressBar
+    $progressBar.Location = New-Object System.Drawing.Point(20, 650)
+    $progressBar.Size = New-Object System.Drawing.Size(920, 12)
+    $progressBar.Style = "Continuous"
+    $progressBar.Visible = $false
+    $form.Controls.Add($progressBar)
+
+    $SetBusy = {
+        param([bool]$Busy)
+        $enabled = -not $Busy
+        $btnDisable.Enabled   = $enabled
+        $btnRestore.Enabled   = $enabled
+        $btnSelectAll.Enabled = $enabled
+        $btnRefresh.Enabled   = $enabled
+        $txtSearch.Enabled    = $enabled
+        $form.Cursor = if ($Busy) { [System.Windows.Forms.Cursors]::WaitCursor } else { [System.Windows.Forms.Cursors]::Default }
+    }
+
     # --- LOGICA 1: RENDERIZADO (Filtrado Rapido) ---
     $RenderGrid = {
         $grid.SuspendLayout()
@@ -296,11 +312,21 @@ function Manage-ThirdPartyServices {
 
     # --- LOGICA 2: CARGA DE DATOS (Lento - Solo al inicio/refrescar) ---
     $RefreshData = {
-        $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+        & $SetBusy -Busy $true
+        $lblStatus.Text = "Escaneando servicios de terceros y verificando firmas digitales..."
+        $lblStatus.ForeColor = [System.Drawing.Color]::Yellow
+        $progressBar.Style = "Marquee"
+        $progressBar.MarqueeAnimationSpeed = 30
+        $progressBar.Visible = $true
+        $form.Refresh()
+        [System.Windows.Forms.Application]::DoEvents()
+
         $liveServiceCache.Clear()
         $cachedServiceList.Clear()
         $backupCache.Clear()
-        
+        $aborted = $false
+
+        try {
         # 1. Cargar Backup existente
         if (Test-Path $backupFile) {
             try {
@@ -309,7 +335,7 @@ function Manage-ThirdPartyServices {
                     $backupCache[$prop.Name] = $prop.Value
                 }
             } catch {
-                $form.Cursor = [System.Windows.Forms.Cursors]::Default
+                $aborted = $true
                 [System.Windows.Forms.MessageBox]::Show(
                     "El respaldo de servicios esta dañado o no es JSON valido.`nNo se modificara ni sobrescribira:`n$backupFile`n`n$($_.Exception.Message)",
                     "Respaldo invalido", 0, 16) | Out-Null
@@ -318,26 +344,62 @@ function Manage-ThirdPartyServices {
             }
         }
 
-        # 2. Consultar servicios y clasificar por firma del ejecutable.
+        # 2. Consultar servicios y excluir nativos de Windows / Defender / Microsoft firmados.
+        $excludedSystemServices = @(
+            'WinDefend','MDCoreSvc','WdNisSvc','Sense','SecurityHealthService','WMPNetworkSvc',
+            'TrustedInstaller','msiserver','wuauserv','UsoSvc','WaaSMedicSvc','MpsSvc','BFE',
+            'EventLog','Winmgmt','RpcSs','DcomLaunch','PlugPlay','Power','SamSs','LSM','ProfSvc','Schedule'
+        )
+        $systemRootRegex = '^' + [regex]::Escape($env:SystemRoot) + '\\(System32|SysWOW64)\\'
+        $defenderRootRegex = '^' + [regex]::Escape($env:ProgramData) + '\\Microsoft\\Windows Defender\\'
+        $defenderPfRegex = '^' + [regex]::Escape($env:ProgramFiles) + '\\Windows Defender\\'
+
         try {
-            $services = @(Get-CimInstance -ClassName Win32_Service -ErrorAction Stop | Where-Object PathName | ForEach-Object {
-                $service = $_
-                $exePath = Get-AegisServiceExecutablePath -PathName $service.PathName
-                $signature = $null
-                if ($exePath -and (Test-Path -LiteralPath $exePath -PathType Leaf)) {
-                    if (-not $signatureCache.ContainsKey($exePath)) {
-                        $signatureCache[$exePath] = Get-AuthenticodeSignature -LiteralPath $exePath -ErrorAction SilentlyContinue
+            $allWinSvcs = @(Get-CimInstance -ClassName Win32_Service -ErrorAction Stop | Where-Object PathName)
+            $progressBar.Style = "Continuous"
+            $progressBar.Value = 0
+            $progressBar.Maximum = [Math]::Max(1, $allWinSvcs.Count)
+            $scanIdx = 0
+            $swUi = [Diagnostics.Stopwatch]::StartNew()
+            $lastUiMs = -1000L
+            $detected = [System.Collections.Generic.List[object]]::new()
+
+            foreach ($service in $allWinSvcs) {
+                $scanIdx++
+                if ($service.Name -notin $excludedSystemServices) {
+                    $exePath = Get-AegisServiceExecutablePath -PathName $service.PathName
+                    if (-not [string]::IsNullOrWhiteSpace($exePath) -and
+                        $exePath -notmatch '(?i)\\Windows\\System32\\svchost\.exe$' -and
+                        $exePath -notmatch $defenderRootRegex -and
+                        $exePath -notmatch $defenderPfRegex) {
+
+                        $signature = $null
+                        if (Test-Path -LiteralPath $exePath -PathType Leaf) {
+                            if (-not $signatureCache.ContainsKey($exePath)) {
+                                $signatureCache[$exePath] = Get-AuthenticodeSignature -LiteralPath $exePath -ErrorAction SilentlyContinue
+                            }
+                            $signature = $signatureCache[$exePath]
+                        }
+                        $publisher = if ($signature -and $signature.SignerCertificate) { [string]$signature.SignerCertificate.Subject } else { 'No verificado' }
+                        $microsoftSigned = $signature -and $signature.Status -eq 'Valid' -and $publisher -match 'Microsoft (Corporation|Windows|Code Signing)'
+                        # Evitar clasificar binarios de Windows System32/SysWOW64 sin firma embebida como terceros
+                        $isCoreWindowsBinary = ($exePath -match $systemRootRegex) -and ($null -eq $signature -or $signature.Status -ne 'NotSigned')
+                        if (-not $microsoftSigned -and -not $isCoreWindowsBinary) {
+                            $detected.Add(($service | Select-Object *, @{N='ExecutablePath';E={$exePath}}, @{N='Publisher';E={$publisher}}, @{N='SignatureStatus';E={if($signature){$signature.Status}else{'NotFound'}}}))
+                        }
                     }
-                    $signature = $signatureCache[$exePath]
                 }
-                $publisher = if ($signature -and $signature.SignerCertificate) { [string]$signature.SignerCertificate.Subject } else { 'No verificado' }
-                $microsoftSigned = $signature -and $signature.Status -eq 'Valid' -and $publisher -match 'Microsoft (Corporation|Windows|Code Signing)'
-                if (-not $microsoftSigned -and $exePath -notmatch '(?i)\\Windows\\System32\\svchost\.exe$') {
-                    $service | Select-Object *, @{N='ExecutablePath';E={$exePath}}, @{N='Publisher';E={$publisher}}, @{N='SignatureStatus';E={if($signature){$signature.Status}else{'NotFound'}}}
+                $progressBar.Value = [Math]::Min($scanIdx, $progressBar.Maximum)
+                if (($swUi.ElapsedMilliseconds - $lastUiMs) -ge 100 -or $scanIdx -eq $allWinSvcs.Count) {
+                    $lastUiMs = $swUi.ElapsedMilliseconds
+                    $lblStatus.Text = "Analizando servicios ($scanIdx/$($allWinSvcs.Count))..."
+                    $form.Refresh()
+                    [System.Windows.Forms.Application]::DoEvents()
                 }
-            } | Sort-Object DisplayName)
+            }
+            $services = @($detected | Sort-Object DisplayName)
         } catch {
-            $form.Cursor = [System.Windows.Forms.Cursors]::Default
+            $aborted = $true
             [System.Windows.Forms.MessageBox]::Show("No se pudieron consultar los servicios: $($_.Exception.Message)", "Error", 0, 16) | Out-Null
             return
         }
@@ -348,19 +410,26 @@ function Manage-ThirdPartyServices {
             $liveServiceCache[$svc.Name] = $svc
             $cachedServiceList.Add($svc)
             
-            # Actualizar Backup si es nuevo
+            # Actualizar Backup si es nuevo (sin re-consultar WMI N veces)
             if (-not $backupCache.ContainsKey($svc.Name)) {
-                $backupCache[$svc.Name] = @{
-                    StartupType = (ConvertTo-AegisServiceStartupType -StartMode $svc.StartMode)
-                    DelayedAutoStart = (Get-AegisServiceSnapshot -Name $svc.Name).DelayedAutoStart
-                    WasRunning = ($svc.State -eq 'Running')
-                    DisplayName = $svc.DisplayName
-                    Description = $svc.Description
-                    PathName = $svc.PathName
-                    Publisher = $svc.Publisher
-                    SignatureStatus = [string]$svc.SignatureStatus
+                try {
+                    $normalizedMode = ConvertTo-AegisServiceStartupType -StartMode $svc.StartMode
+                    $serviceRegPath = "HKLM:\SYSTEM\CurrentControlSet\Services\$($svc.Name)"
+                    $delayedVal = try { [int](Get-ItemProperty -LiteralPath $serviceRegPath -Name DelayedAutoStart -ErrorAction Stop).DelayedAutoStart } catch { 0 }
+                    $backupCache[$svc.Name] = @{
+                        StartupType = $normalizedMode
+                        DelayedAutoStart = $delayedVal
+                        WasRunning = ($svc.State -eq 'Running')
+                        DisplayName = $svc.DisplayName
+                        Description = $svc.Description
+                        PathName = $svc.PathName
+                        Publisher = $svc.Publisher
+                        SignatureStatus = [string]$svc.SignatureStatus
+                    }
+                    $backupUpdated = $true
+                } catch {
+                    Write-Log -LogLevel WARN -Message "SERVICIOS: No se pudo respaldar estado inicial de '$($svc.Name)': $($_.Exception.Message)"
                 }
-                $backupUpdated = $true
             }
         }
 
@@ -368,17 +437,24 @@ function Manage-ThirdPartyServices {
             try {
                 Write-AegisJsonAtomic -InputObject $backupCache -Path $backupFile
             } catch {
-                $form.Cursor = [System.Windows.Forms.Cursors]::Default
+                $aborted = $true
                 [System.Windows.Forms.MessageBox]::Show("No se pudo guardar el respaldo: $($_.Exception.Message)", "Error", 0, 16) | Out-Null
                 Write-Log -LogLevel ERROR -Message "SERVICIOS: Error guardando backup: $($_.Exception.Message)"
                 return
             }
         }
+        } finally {
+            $progressBar.Visible = $false
+            $progressBar.Style = "Continuous"
+            $progressBar.Value = 0
+            & $SetBusy -Busy $false
+        }
 
-        $form.Cursor = [System.Windows.Forms.Cursors]::Default
-        
-        # Una vez cargados los datos, llamamos al renderizado
-        & $RenderGrid
+        if (-not $aborted) {
+            & $RenderGrid
+            $lblStatus.Text = "Servicios de terceros detectados: $($cachedServiceList.Count)"
+            $lblStatus.ForeColor = [System.Drawing.Color]::LightGreen
+        }
     }
 
     # --- EVENTOS ---
@@ -411,6 +487,7 @@ function Manage-ThirdPartyServices {
     $ApplyAction = {
         param($ActionType)
 
+        $grid.EndEdit()
         $targets = @()
         foreach ($row in $grid.Rows) {
             if ($row.Cells["Check"].Value -eq $true) {
@@ -419,11 +496,16 @@ function Manage-ThirdPartyServices {
         }
 
         if ($targets.Count -eq 0) {
-            [System.Windows.Forms.MessageBox]::Show("No has marcado ningun servicio.", "Aviso", 0, 48)
+            [System.Windows.Forms.MessageBox]::Show("No has marcado ningun servicio.", "Aviso", 0, 48) | Out-Null
             return
         }
 
-        $impacts = @($targets | ForEach-Object { Get-AegisServiceDisableImpact -Name $_ })
+        try {
+            $impacts = @($targets | ForEach-Object { Get-AegisServiceDisableImpact -Name $_ })
+        } catch {
+            [System.Windows.Forms.MessageBox]::Show("No se pudo evaluar el impacto de los servicios seleccionados:`n$($_.Exception.Message)", "Error", 0, 16) | Out-Null
+            return
+        }
         if ($ActionType -eq 'Disable' -and @($impacts | Where-Object IsCritical).Count -gt 0) {
             [System.Windows.Forms.MessageBox]::Show('La seleccion contiene un servicio esencial protegido.', 'Operacion cancelada', 0, 16) | Out-Null
             return
@@ -436,21 +518,47 @@ function Manage-ThirdPartyServices {
         $msg = if ($ActionType -eq 'Disable') { "Deshabilitar" } else { "Restaurar" }
         if ([System.Windows.Forms.MessageBox]::Show("Seguro de $msg $($targets.Count) servicios?", "Confirmar", 4, 32) -ne 'Yes') { return }
 
-        $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+        & $SetBusy -Busy $true
+        $progressBar.Style = "Continuous"
+        $progressBar.Value = 0
+        $progressBar.Maximum = [Math]::Max(1, $targets.Count)
+        $progressBar.Visible = $true
+        $doneCount = 0
         $successCount = 0
         $errorCount = 0
         $snapshots = @{}
-        foreach ($svcName in $targets) { $snapshots[$svcName] = Get-AegisServiceSnapshot -Name $svcName }
-        $journal = New-AegisOperationJournal -Module 'ServiciosTerceros' -Action $ActionType -Targets $targets -Metadata @{ Snapshots=@($snapshots.Values) }
+        $journal = $null
         $changed = [System.Collections.Generic.List[string]]::new()
+        $pendingReboot = [System.Collections.Generic.List[string]]::new()
+        $failedServices = [System.Collections.Generic.List[string]]::new()
 
         try {
+            foreach ($svcName in $targets) { $snapshots[$svcName] = Get-AegisServiceSnapshot -Name $svcName }
+            $journal = New-AegisOperationJournal -Module 'ServiciosTerceros' -Action $ActionType -Targets $targets -Metadata @{ Snapshots=@($snapshots.Values) }
+
             foreach ($svcName in $targets) {
+                $lblStatus.Text = "Procesando ($($doneCount + 1)/$($targets.Count)): $svcName..."
+                $lblStatus.ForeColor = [System.Drawing.Color]::Cyan
+                $form.Refresh()
+                [System.Windows.Forms.Application]::DoEvents()
                 try {
                     if ($ActionType -eq 'Disable') {
-                        $s = Get-Service -Name $svcName -ErrorAction Stop
-                        if ($s.Status -eq 'Running') { Stop-Service -Name $svcName -Force -ErrorAction Stop }
+                        Write-Log -LogLevel ACTION -Message "SERVICIOS TERCEROS: Deshabilitando $svcName"
                         Set-Service -Name $svcName -StartupType Disabled -ErrorAction Stop
+                        $s = Get-Service -Name $svcName -ErrorAction Stop
+                        if ($s.Status -eq 'Running') {
+                            if (-not $s.CanStop) {
+                                $pendingReboot.Add($svcName)
+                                Write-Log -LogLevel WARN -Message "SERVICIOS TERCEROS: '$svcName' configurado como Disabled, pero no admite detencion en vivo (CanStop=False). Aplicara al reiniciar."
+                            } else {
+                                try {
+                                    Stop-Service -Name $svcName -Force -ErrorAction Stop
+                                } catch {
+                                    $pendingReboot.Add($svcName)
+                                    Write-Log -LogLevel WARN -Message "SERVICIOS TERCEROS: '$svcName' configurado como Disabled, pero no pudo detenerse en esta sesion ($($_.Exception.Message)). Aplicara al reiniciar."
+                                }
+                            }
+                        }
                     } else {
                         if (-not $backupCache.ContainsKey($svcName)) { throw "No existe respaldo para este servicio." }
                         $backupEntry = $backupCache[$svcName]
@@ -464,10 +572,18 @@ function Manage-ThirdPartyServices {
                         } else { $null -ne $backupEntry.PSObject.Properties['WasRunning'] }
                         if ($hasRuntimeState) {
                             if ([bool]$backupEntry.WasRunning) {
-                                Start-Service -Name $svcName -ErrorAction Stop
+                                try { Start-Service -Name $svcName -ErrorAction Stop } catch {
+                                    $pendingReboot.Add($svcName)
+                                    Write-Log -LogLevel WARN -Message "SERVICIOS TERCEROS: '$svcName' restaurado, pero no inicio inmediatamente ($($_.Exception.Message))."
+                                }
                             } else {
                                 $current = Get-Service -Name $svcName -ErrorAction Stop
-                                if ($current.Status -eq 'Running') { Stop-Service -Name $svcName -Force -ErrorAction Stop }
+                                if ($current.Status -eq 'Running') {
+                                    try { Stop-Service -Name $svcName -Force -ErrorAction Stop } catch {
+                                        $pendingReboot.Add($svcName)
+                                        Write-Log -LogLevel WARN -Message "SERVICIOS TERCEROS: '$svcName' restaurado, pero no pudo detenerse en vivo ($($_.Exception.Message))."
+                                    }
+                                }
                             }
                         }
                     }
@@ -475,30 +591,62 @@ function Manage-ThirdPartyServices {
                     $changed.Add($svcName)
                 } catch {
                     $errorCount++
+                    $failedServices.Add($svcName)
                     Write-Log -LogLevel ERROR -Message "SERVICIOS: Fallo con '$svcName': $($_.Exception.Message)"
-                    foreach ($changedName in @($changed)) {
-                        try { Restore-AegisServiceSnapshot -Snapshot $snapshots[$changedName] } catch {
-                            Write-Log -LogLevel ERROR -Message "SERVICIOS: Rollback fallo en '$changedName': $($_.Exception.Message)"
-                        }
-                    }
-                    break
+                } finally {
+                    $doneCount++
+                    $progressBar.Value = [Math]::Min($doneCount, $progressBar.Maximum)
+                    $form.Refresh()
+                    [System.Windows.Forms.Application]::DoEvents()
                 }
             }
-            Complete-AegisOperationJournal -Journal $journal -Status $(if ($errorCount -eq 0) { 'Completed' } else { 'Failed' }) -Results @(
-                [PSCustomObject]@{ Changed=@($changed); RolledBack=($errorCount -gt 0) }
+            $journalStatus = if ($errorCount -eq 0) { 'Completed' } elseif ($successCount -gt 0) { 'Partial' } else { 'Failed' }
+            Complete-AegisOperationJournal -Journal $journal -Status $journalStatus -Results @(
+                [PSCustomObject]@{ Changed=@($changed); PendingReboot=@($pendingReboot); Failed=@($failedServices) }
             ) | Out-Null
+        } catch {
+            $errorCount++
+            if ($journal) { Complete-AegisOperationJournal -Journal $journal -Status 'Failed' -Results @($_.Exception.Message) | Out-Null }
+            Write-Log -LogLevel ERROR -Message "SERVICIOS: Error preparando operacion: $($_.Exception.Message)"
         } finally {
-            $form.Cursor = [System.Windows.Forms.Cursors]::Default
+            $progressBar.Visible = $false
+            $progressBar.Value = 0
+            & $SetBusy -Busy $false
         }
 
         # Refrescamos datos completos para ver cambios reales
         & $RefreshData
-        [System.Windows.Forms.MessageBox]::Show("Resultado: $successCount correctos, $errorCount errores.", "Servicios", 0, $(if ($errorCount -eq 0) { 64 } else { 48 }))
+        $resultLines = [System.Collections.Generic.List[string]]::new()
+        $resultLines.Add("Servicios modificados correctamente: $successCount")
+        if ($pendingReboot.Count -gt 0) {
+            $resultLines.Add("Pendientes de reinicio (en uso o no detenibles en vivo): $($pendingReboot -join ', ')")
+        }
+        if ($failedServices.Count -gt 0) {
+            $resultLines.Add("Con error ($($failedServices.Count)): $($failedServices -join ', ')")
+            $resultLines.Add("Revisa Logs\Registro.log para mas detalles.")
+        } elseif ($errorCount -gt 0) {
+            $resultLines.Add("Ocurrieron $errorCount error(es). Revisa Logs\Registro.log.")
+        }
+        $resultIcon = if ($errorCount -eq 0 -and $pendingReboot.Count -eq 0) { 64 } else { 48 }
+        [System.Windows.Forms.MessageBox]::Show(($resultLines -join "`n`n"), "Servicios", 0, $resultIcon) | Out-Null
     }
+
+    $grid.Add_KeyDown({
+        param($sender, $e)
+        if ($e.KeyCode -eq 'Space') {
+            $e.SuppressKeyPress = $true
+            foreach ($row in $sender.SelectedRows) {
+                if (-not $row.Cells["Check"].ReadOnly) {
+                    $row.Cells["Check"].Value = -not ($row.Cells["Check"].Value)
+                }
+            }
+        }
+    })
 
     $btnDisable.Add_Click({ & $ApplyAction -ActionType 'Disable' })
     $btnRestore.Add_Click({ & $ApplyAction -ActionType 'Restore' })
 
+    Set-AegisWindowTheme -Form $form
     $form.ShowDialog() | Out-Null
     $form.Dispose()
 }

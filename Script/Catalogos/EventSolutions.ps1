@@ -1,18 +1,18 @@
-# Catalogo de soluciones del Analizador de Eventos.
+﻿# Catalogo de soluciones del Analizador de Eventos.
 # Se carga desde AegisPhoenixSuite.ps1 antes de importar los modulos funcionales.
 
 $script:EventSolutionsCatalog = @{
     '153' = @{
-        SourcePatterns = @('*disk*', '*volsnap*')
-        Title = 'Error de volumenes de sombra (VSS) - ID 153'
-        Symptoms = 'Problemas con copias de seguridad, restauracion del sistema o puntos de restauracion.'
+        SourcePatterns = @('*disk*', '*storahci*', '*stornvme*', '*storport*')
+        Title = 'Reintento de operacion de E/S en almacenamiento - ID 153'
+        Symptoms = 'Microcongelamientos, lentitud extrema al leer/escribir o timeouts de controlador SATA/NVMe/disco.'
         Solutions = @(
-            "Ejecutar 'chkdsk C: /scan' para comprobar el volumen sin forzar un reinicio.",
-            "Verificar el servicio 'Volume Shadow Copy' desde services.msc.",
-            "Ejecutar 'vssadmin list writers' para comprobar el estado de los escritores VSS.",
-            "Si persiste, ejecutar 'sfc /scannow' para comprobar archivos protegidos."
+            'Respaldar primero los datos importantes antes de realizar pruebas intensivas en la unidad.',
+            'Comprobar cables SATA/alimentacion, ranura M.2 y temperatura de la unidad.',
+            'Revisar S.M.A.R.T., contadores de confiabilidad y actualizar firmware del SSD/controlador de almacenamiento.',
+            "Ejecutar 'chkdsk C: /scan' para comprobar la integridad del sistema de archivos NTFS."
         )
-        Resources = @('https://learn.microsoft.com/windows-server/storage/file-server/volume-shadow-copy-service')
+        Resources = @('https://learn.microsoft.com/troubleshoot/windows-server/backup-and-storage/event-id-153-disk-io-operation-retried')
     }
     '9' = @{
         SourcePatterns = @('*disk*', '*harddisk*')

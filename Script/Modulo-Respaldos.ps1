@@ -1,9 +1,11 @@
-# =================================================================
+﻿# =================================================================
 #  Modulo-Respaldos
 #
 #  CONTENIDO   : Show-UserDataBackupMenu
 #  DEPENDENCIAS DEL NUCLEO (heredadas via dot-source):
 #    - Write-Log                      : registro de eventos en el log de la suite
+#    - Invoke-AegisNativeProcess      : ejecucion controlada de procesos nativos (robocopy, etc.)
+#    - Select-PathDialog              : selector grafico de carpetas/archivos
 #    - New-AegisOperationJournal      : abre una bitacora de auditoria para una operacion
 #    - Complete-AegisOperationJournal : cierra y guarda la bitacora de una operacion
 #
@@ -37,41 +39,47 @@
 # Please contact softmaxter@hotmail.com for commercial licensing inquiries.
 # ==============================================================================
 
-function Select-PathDialog {
+function Get-AegisBackupFilesSafe {
     param(
-        [Parameter(Mandatory=$true)]
-        [ValidateSet('Folder', 'File')]
-        [string]$DialogType,
-
-        [string]$Title,
-
-        [string]$Filter = "Todos los archivos (*.*)|*.*"
+        [Parameter(Mandatory=$true)][string]$RootPath,
+        [string[]]$ExcludedDirNames = @(),
+        [string[]]$ExcludedFullPaths = @()
     )
-    
-    try {
-        Add-Type -AssemblyName System.Windows.Forms
-        if ($DialogType -eq 'Folder') {
-            $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
-            $dialog.Description = $Title
-            if ($dialog.ShowDialog() -eq 'OK') {
-                return $dialog.SelectedPath
-            }
-        } elseif ($DialogType -eq 'File') {
-            $dialog = New-Object System.Windows.Forms.OpenFileDialog
-            $dialog.Title = $Title
-            $dialog.Filter = $Filter
-            $dialog.CheckFileExists = $true
-            $dialog.CheckPathExists = $true
-            $dialog.Multiselect = $true 
-            if ($dialog.ShowDialog() -eq 'OK') {
-                return $dialog.FileNames 
+
+    $results = [System.Collections.Generic.List[System.IO.FileInfo]]::new()
+    $queue = [System.Collections.Generic.Queue[string]]::new()
+    $queue.Enqueue($RootPath)
+    $excludedNamesLower = @($ExcludedDirNames | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_.ToLowerInvariant() })
+    $excludedPathsNorm = @($ExcludedFullPaths | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_.TrimEnd('\').ToLowerInvariant() })
+
+    while ($queue.Count -gt 0) {
+        $currentDir = $queue.Dequeue()
+        try {
+            $entries = @(Get-ChildItem -LiteralPath $currentDir -Force -ErrorAction Stop)
+        } catch {
+            Write-Log -LogLevel WARN -Message "BACKUP: No se pudo enumerar '$currentDir': $($_.Exception.Message)"
+            continue
+        }
+        foreach ($entry in $entries) {
+            if ($entry.PSIsContainer) {
+                if (($entry.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+                if ($excludedNamesLower -contains $entry.Name.ToLowerInvariant()) { continue }
+                $fullNorm = $entry.FullName.TrimEnd('\').ToLowerInvariant()
+                if ($excludedPathsNorm -contains $fullNorm) { continue }
+                if ($entry.FullName -match '(?i)\\AppData\\Local\\Temp($|\\)' -and ($excludedNamesLower -contains 'appdata\local\temp')) { continue }
+                $queue.Enqueue($entry.FullName)
+            } else {
+                $results.Add($entry)
             }
         }
-    } catch {
-        Write-Error "No se pudo mostrar el dialogo. Error: $($_.Exception.Message)"
     }
-    
-    return $null 
+    return $results.ToArray()
+}
+
+function Format-AegisRobocopyPath {
+    param([Parameter(Mandatory=$true)][string]$Path)
+    if ($Path -match '^[A-Za-z]:\\$') { return $Path }
+    return $Path.TrimEnd('\')
 }
 
 
@@ -116,9 +124,9 @@ function Remove-AegisVerifiedMoveSources {
     )
 
     $sourceFiles = if ($BackupType -eq 'Files') {
-        @(Get-Item -LiteralPath $SourcePaths -ErrorAction Stop)
+        @($SourcePaths | ForEach-Object { Get-Item -LiteralPath $_ -ErrorAction Stop })
     } else {
-        @($SourcePaths | ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -Force -File -ErrorAction Stop })
+        @($SourcePaths | ForEach-Object { Get-AegisBackupFilesSafe -RootPath $_ })
     }
     $validated = [System.Collections.Generic.List[object]]::new()
     foreach ($sourceFile in $sourceFiles) {
@@ -131,7 +139,7 @@ function Remove-AegisVerifiedMoveSources {
             $sourceHash = (Get-FileHash -LiteralPath $sourceFile.FullName -Algorithm SHA256 -ErrorAction Stop).Hash
             $destinationHash = (Get-FileHash -LiteralPath $destinationFile -Algorithm SHA256 -ErrorAction Stop).Hash
             if ($sourceHash -ne $destinationHash) { throw "El hash no coincide para '$($sourceFile.FullName)'." }
-        } elseif ($sourceFile.LastWriteTimeUtc -ne $destinationItem.LastWriteTimeUtc) {
+        } elseif ([math]::Abs(($sourceFile.LastWriteTimeUtc - $destinationItem.LastWriteTimeUtc).TotalSeconds) -gt 2) {
             throw "La fecha de modificacion no coincide para '$($sourceFile.FullName)'. Usa verificacion hash si el archivo cambia activamente."
         }
         $validated.Add([PSCustomObject]@{ Source=$sourceFile.FullName; Destination=$destinationFile })
@@ -145,6 +153,7 @@ function Remove-AegisVerifiedMoveSources {
     if ($BackupType -eq 'Folders') {
         foreach ($sourceFolder in $SourcePaths) {
             $directories = @(Get-ChildItem -LiteralPath $sourceFolder -Directory -Force -Recurse -ErrorAction SilentlyContinue |
+                Where-Object { ($_.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0 } |
                 Sort-Object { $_.FullName.Length } -Descending)
             foreach ($directory in $directories) {
                 if (-not (Get-ChildItem -LiteralPath $directory.FullName -Force -ErrorAction SilentlyContinue | Select-Object -First 1)) {
@@ -162,35 +171,37 @@ function Remove-AegisVerifiedMoveSources {
 
 function Invoke-BackupRobocopyVerification {
     [CmdletBinding()]
-    param($logFile, $baseRoboCopyArgs, $backupType, $sourcePaths, $destinationPath, $Mode)
+    param($logFile, $baseRoboCopyArgs, $backupType, $sourcePaths, $destinationPath, $Mode, [string[]]$ExcludeDirs = @())
 
     Write-Host "`n[+] Iniciando comprobacion de integridad (RAPIDA /L)..." -ForegroundColor Yellow
-    $verifyBaseArgs = $baseRoboCopyArgs + "/L"
-    $logArg = "/LOG+:`"$logFile`""
+    $verifyBaseArgs = @($baseRoboCopyArgs) + @('/L')
+    $logArg = "/LOG+:$logFile"
+    $destClean = Format-AegisRobocopyPath -Path $destinationPath
 
     $verificationFailed = $false
     if ($backupType -eq 'Files') {
-        $filesByDirectory = $sourcePaths | Get-Item | Group-Object -Property DirectoryName
+        $filesByDirectory = @($sourcePaths | ForEach-Object { Get-Item -LiteralPath $_ -ErrorAction Stop }) | Group-Object -Property DirectoryName
         foreach ($group in $filesByDirectory) {
-            $sourceDir = $group.Name
-            $fileNames = $group.Group | ForEach-Object { "`"$($_.Name)`"" }
+            $sourceDir = Format-AegisRobocopyPath -Path $group.Name
+            $fileNames = @($group.Group | ForEach-Object { $_.Name })
             Write-Host " - Verificando lote desde '$sourceDir'..." -ForegroundColor Gray
-            $currentArgs = @("`"$sourceDir`"", "`"$destinationPath`"") + $fileNames + $verifyBaseArgs + $logArg
-            $proc = Start-Process "robocopy.exe" -ArgumentList $currentArgs -Wait -NoNewWindow -PassThru
+            $currentArgs = @($sourceDir, $destClean) + $fileNames + $verifyBaseArgs + @($logArg)
+            $proc = Invoke-AegisNativeProcess -FilePath 'robocopy.exe' -ArgumentList $currentArgs -TimeoutSeconds 43200 -ValidExitCodes @(0,1,2,3,4,5,6,7) -StreamOutput -NoThrow
             if (-not (Test-AegisRobocopyVerificationExitCode -ExitCode $proc.ExitCode -Mode $Mode)) {
                 $verificationFailed = $true
                 Write-Warning "La comprobacion detecto diferencias en '$sourceDir' (codigo $($proc.ExitCode))."
             }
         }
     } else {
-        $folderArgs = $verifyBaseArgs + "/E"
-        if ($Mode -eq 'Mirror') { $folderArgs = $verifyBaseArgs + "/MIR" }
+        $folderArgs = @($verifyBaseArgs) + $(if ($Mode -eq 'Mirror') { @('/MIR') } else { @('/E') })
+        if ($ExcludeDirs.Count -gt 0 -and $Mode -ne 'Move') { $folderArgs += $ExcludeDirs }
         foreach ($sourceFolder in $sourcePaths) {
             $folderName = Split-Path $sourceFolder -Leaf
-            $destinationFolder = Join-Path $destinationPath $folderName
+            $destinationFolder = Format-AegisRobocopyPath -Path (Join-Path $destinationPath $folderName)
+            $sourceClean = Format-AegisRobocopyPath -Path $sourceFolder
             Write-Host "`n[+] Verificando '$folderName'..." -ForegroundColor Gray
-            $currentArgs = @("`"$sourceFolder`"", "`"$destinationFolder`"") + $folderArgs + $logArg
-            $proc = Start-Process "robocopy.exe" -ArgumentList $currentArgs -Wait -NoNewWindow -PassThru
+            $currentArgs = @($sourceClean, $destinationFolder) + $folderArgs + @($logArg)
+            $proc = Invoke-AegisNativeProcess -FilePath 'robocopy.exe' -ArgumentList $currentArgs -TimeoutSeconds 43200 -ValidExitCodes @(0,1,2,3,4,5,6,7) -StreamOutput -NoThrow
             if (-not (Test-AegisRobocopyVerificationExitCode -ExitCode $proc.ExitCode -Mode $Mode)) {
                 $verificationFailed = $true
                 Write-Warning "La comprobacion detecto diferencias en '$folderName' (codigo $($proc.ExitCode))."
@@ -207,15 +218,17 @@ function Invoke-BackupRobocopyVerification {
 
 function Invoke-BackupHashVerification {
     [CmdletBinding()]
-    param($sourcePaths, $destinationPath, $backupType, $logFile)
+    param($sourcePaths, $destinationPath, $backupType, $logFile, [string[]]$ExcludedDirNames = @())
     
     Write-Host "`n[+] Iniciando comprobacion profunda por Hash (SHA256)..." -ForegroundColor Yellow
     
     $sourceFiles = @()
     if ($backupType -eq 'Files') {
-        $sourceFiles = $sourcePaths | Get-Item
+        $sourceFiles = @($sourcePaths | ForEach-Object { Get-Item -LiteralPath $_ -ErrorAction Stop })
     } else {
-        $sourcePaths | ForEach-Object { $sourceFiles += Get-ChildItem $_ -Recurse -File -ErrorAction SilentlyContinue }
+        $sourceFiles = @($sourcePaths | ForEach-Object {
+            Get-AegisBackupFilesSafe -RootPath $_ -ExcludedDirNames $ExcludedDirNames -ExcludedFullPaths @($destinationPath)
+        })
     }
 
     if ($sourceFiles.Count -eq 0) { Write-Warning "Sin archivos para verificar."; return }
@@ -226,34 +239,32 @@ function Invoke-BackupHashVerification {
 
     foreach ($sourceFile in $sourceFiles) {
         $checkedFiles++
-        # Progreso en la misma linea para no saturar
-        if ($checkedFiles % 5 -eq 0) { 
+        if ($checkedFiles % 5 -eq 0) {
             Write-Progress -Activity "Calculando Hash (SHA256)" -Status "Archivo $checkedFiles de $totalFiles" -PercentComplete (($checkedFiles / $totalFiles) * 100)
         }
         
         $destinationFile = Get-AegisBackupDestinationFile -SourceFile $sourceFile -SourcePaths $sourcePaths -DestinationPath $destinationPath -BackupType $backupType
         
-        if (Test-Path $destinationFile) {
+        if (Test-Path -LiteralPath $destinationFile -PathType Leaf) {
             try {
-                $h1 = (Get-FileHash $sourceFile.FullName -Algorithm SHA256 -ErrorAction Stop).Hash
-                $h2 = (Get-FileHash $destinationFile -Algorithm SHA256 -ErrorAction Stop).Hash
+                $h1 = (Get-FileHash -LiteralPath $sourceFile.FullName -Algorithm SHA256 -ErrorAction Stop).Hash
+                $h2 = (Get-FileHash -LiteralPath $destinationFile -Algorithm SHA256 -ErrorAction Stop).Hash
                 
-                if ($h1 -ne $h2) { 
+                if ($h1 -ne $h2) {
                     $mismatchedFiles++
                     Write-Host "`n[!] DISCREPANCIA: $($sourceFile.Name)" -ForegroundColor Red
-                    $details.Add("DIFF: $($sourceFile.FullName)") 
+                    $details.Add("DIFF: $($sourceFile.FullName)")
                 }
-            } catch { 
-                # Ignorar desktop.ini bloqueados, es normal
+            } catch {
                 if ($sourceFile.Name -ne "desktop.ini") {
                     $readErrors++
-                    $details.Add("ERROR LEER: $($sourceFile.Name)") 
+                    $details.Add("ERROR LEER: $($sourceFile.Name)")
                 }
             }
-        } else { 
+        } else {
             $missingFiles++
             Write-Host "`n[!] FALTANTE: $($sourceFile.Name)" -ForegroundColor Red
-            $details.Add("FALTANTE: $destinationFile") 
+            $details.Add("FALTANTE: $destinationFile")
         }
     }
     Write-Progress -Activity "Calculando Hash (SHA256)" -Completed
@@ -411,7 +422,7 @@ function Invoke-UserDataBackup {
     }
 
     if ($backupType -eq 'Files') {
-        $sourceFileItems = @($sourcePaths | Get-Item -ErrorAction Stop)
+        $sourceFileItems = @($sourcePaths | ForEach-Object { Get-Item -LiteralPath $_ -ErrorAction Stop })
         $duplicateNames = $sourceFileItems | Group-Object Name | Where-Object Count -gt 1
         if ($duplicateNames) {
             throw "Hay archivos de carpetas distintas con el mismo nombre ($($duplicateNames.Name -join ', ')). Usa una carpeta como origen para evitar sobrescrituras."
@@ -442,22 +453,24 @@ function Invoke-UserDataBackup {
     }
     
     # 3. Calculo de espacio
-	Clear-Host
+    Clear-Host
     Write-Host "`n[+] Calculando espacio requerido..." -ForegroundColor Yellow
-    $sourceTotalSize = 0
+    [long]$sourceTotalSize = 0
     try {
         if ($backupType -eq 'Files') {
-            $sourceTotalSize = ($sourcePaths | Get-Item | Measure-Object -Property Length -Sum).Sum
+            $sourceTotalSize = [long](($sourcePaths | ForEach-Object { Get-Item -LiteralPath $_ -ErrorAction SilentlyContinue } | Measure-Object -Property Length -Sum).Sum)
         } else {
             foreach ($folder in $sourcePaths) {
-                $sourceTotalSize += (Get-ChildItem -Path $folder -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
+                $filesInFolder = Get-AegisBackupFilesSafe -RootPath $folder
+                $sourceTotalSize += [long](($filesInFolder | Measure-Object -Property Length -Sum).Sum)
             }
         }
     } catch { Write-Warning "Calculo aproximado." }
     
-    $destDriveLetter = Split-Path $destinationPath -Qualifier
-    $driveInfo = Get-Volume | Where-Object { ($_.DriveLetter + ":") -eq $destDriveLetter }
+    $destDriveLetter = Split-Path $destinationPath -Qualifier -ErrorAction SilentlyContinue
+    $driveInfo = if ($destDriveLetter) { Get-Volume | Where-Object { ($_.DriveLetter + ":") -eq $destDriveLetter } | Select-Object -First 1 } else { $null }
     $destinationFreeSpace = if ($driveInfo) { $driveInfo.SizeRemaining } else { $null }
+    $destSupportsAcl = ($null -ne $driveInfo -and $driveInfo.FileSystem -in @('NTFS','ReFS'))
 
     if ($null -eq $destinationFreeSpace) {
         Write-Warning "No fue posible determinar el espacio libre del destino (por ejemplo, una ruta UNC)."
@@ -473,15 +486,18 @@ function Invoke-UserDataBackup {
         throw "Espacio insuficiente: se requieren aproximadamente $neededGB GB y hay $freeGB GB libres."
     }
 
-    # 4. Configurar Robocopy
-	$logDir = Join-Path (Split-Path -Parent $PSScriptRoot) "Logs"
-    if (-not (Test-Path $logDir)) { New-Item -Path $logDir -ItemType Directory | Out-Null }
+    # 4. Configurar Robocopy (usa DATS+/B solo en NTFS/ReFS; en FAT32/exFAT/SMB usa DAT+/FFT)
+    $logDir = Join-Path (Split-Path -Parent $PSScriptRoot) "Logs"
+    if (-not (Test-Path -LiteralPath $logDir)) { New-Item -Path $logDir -ItemType Directory | Out-Null }
     $logFile = Join-Path $logDir "Respaldo_Robocopy_$(Get-Date -Format 'yyyy-MM-dd_HH-mm').log"
 
-    # DATS conserva datos, atributos, marcas de tiempo y ACL. Se evita /J porque
-    # perjudica respaldos compuestos por muchos archivos pequeños.
-    $baseRoboCopyArgs = @("/COPY:DATS", "/DCOPY:DAT", "/R:2", "/W:3", "/XJ", "/NP", "/TEE", "/B", "/MT:8")
-    $excludeDirs = @("/XD", "`"$destinationPath`"", "System Volume Info", "`$RECYCLE.BIN", "AppData\Local\Temp")
+    $baseRoboCopyArgs = if ($destSupportsAcl) {
+        @("/COPY:DATS", "/DCOPY:DAT", "/R:2", "/W:3", "/XJ", "/NP", "/TEE", "/B", "/MT:8")
+    } else {
+        @("/COPY:DAT", "/DCOPY:DAT", "/FFT", "/R:2", "/W:3", "/XJ", "/NP", "/TEE", "/MT:8")
+    }
+    $excludedDirNames = @("System Volume Information", "`$RECYCLE.BIN", "AppData\Local\Temp")
+    $excludeDirs = @("/XD", (Format-AegisRobocopyPath -Path $destinationPath)) + $excludedDirNames
 
     # --- ACTUALIZACIoN DE DESCRIPCIoN DE MODO ---
     $modeDescription = switch ($Mode) {
@@ -505,26 +521,25 @@ function Invoke-UserDataBackup {
     $verificationType = $VerificationType
     if ($verificationType -eq 'Prompt') {
         Write-Host ""
-        Write-Host $(if ($Mode -eq 'Move') { "   [S] Iniciar + Verificacion Rapida OBLIGATORIA" } else { "   [S] Iniciar Operacion" })
-        Write-Host "   [V] Iniciar + Verificacion Rapida (/L)"
-        Write-Host "   [H] Iniciar + Verificacion Hash (LENTO)" -ForegroundColor Yellow
-        Write-Host "   [N] Cancelar"
-        $confirmChoice = Read-Host "`nElige una opcion"
+        $startLabel = if ($Mode -eq 'Move') { 'Iniciar + Verificacion Rapida OBLIGATORIA' } else { 'Iniciar Operacion' }
+        $startVal   = if ($Mode -eq 'Move') { 'Fast' } else { 'None' }
+        $confirmChoice = [string](Show-AegisConsoleMenu -Items @(
+            @{ Value = $startVal; Label = $startLabel; Color = 'Green' }
+            @{ Value = 'Fast';    Label = 'Iniciar + Verificacion Rapida (/L)'; Color = 'Cyan' }
+            @{ Value = 'Deep';    Label = 'Iniciar + Verificacion Hash (LENTO)'; Color = 'Yellow' }
+            @{ Value = 'BACK';    Label = 'Cancelar'; Color = 'Red' }
+        ) -AllowBack -BackValue 'BACK')
 
-        switch ($confirmChoice.ToUpper()) {
-            'S' { $verificationType = if ($Mode -eq 'Move') { 'Fast' } else { 'None' } }
-            'V' { $verificationType = 'Fast' }
-            'H' { $verificationType = 'Deep' }
-            'N' { return $null }
-            default { return $null }
-        }
+        if ($confirmChoice -notin @('None', 'Fast', 'Deep')) { return $null }
+        $verificationType = $confirmChoice
     }
     if ($Mode -eq 'Move' -and $verificationType -eq 'None') {
         $verificationType = 'Fast'
     }
 
     # 6. Ejecucion
-    $logArg = "/LOG+:`"$logFile`""
+    $logArg = "/LOG+:$logFile"
+    $destClean = Format-AegisRobocopyPath -Path $destinationPath
     Write-Log -LogLevel ACTION -Message "BACKUP: Iniciando ($Mode) en $destinationPath"
 
     $operationSucceeded = $true
@@ -538,27 +553,26 @@ function Invoke-UserDataBackup {
     }
 
     if ($backupType -eq 'Files') {
-        $filesByDirectory = $sourcePaths | Get-Item | Group-Object -Property DirectoryName
-        $currentFileArgs = $baseRoboCopyArgs
+        $filesByDirectory = @($sourcePaths | ForEach-Object { Get-Item -LiteralPath $_ -ErrorAction Stop }) | Group-Object -Property DirectoryName
+        $currentFileArgs = @($baseRoboCopyArgs)
 
         foreach ($group in $filesByDirectory) {
-            $sourceDir = $group.Name
-            $fileNames = $group.Group | ForEach-Object { "`"$($_.Name)`"" }
-            $currentArgs = @("`"$sourceDir`"", "`"$destinationPath`"") + $fileNames + $currentFileArgs + $logArg
+            $sourceDir = Format-AegisRobocopyPath -Path $group.Name
+            $fileNames = @($group.Group | ForEach-Object { $_.Name })
+            $currentArgs = @($sourceDir, $destClean) + $fileNames + $currentFileArgs + @($logArg)
             Write-Host "Procesando archivos desde: $sourceDir" -ForegroundColor Gray
-            $proc = Start-Process "robocopy.exe" -ArgumentList $currentArgs -Wait -NoNewWindow -PassThru
-            if ($proc.ExitCode -ge 8) {
+            $proc = Invoke-AegisNativeProcess -FilePath 'robocopy.exe' -ArgumentList $currentArgs -TimeoutSeconds 43200 -ValidExitCodes @(0,1,2,3,4,5,6,7) -StreamOutput -NoThrow
+            if (-not $proc.Succeeded) {
                 $operationSucceeded = $false
                 Write-Error "Robocopy fallo con codigo $($proc.ExitCode) al procesar '$sourceDir'."
             }
         }
     } else {
-        $folderArgs = $baseRoboCopyArgs
-        if ($Mode -eq 'Mirror') { 
-            $folderArgs += "/MIR" 
-        } 
-        else { 
-            $folderArgs += "/E" 
+        $folderArgs = @($baseRoboCopyArgs)
+        if ($Mode -eq 'Mirror') {
+            $folderArgs += "/MIR"
+        } else {
+            $folderArgs += "/E"
         }
         # En Move no se excluye ningun elemento: excluir durante la copia y
         # borrar despues el origen completo podria causar perdida de datos.
@@ -566,14 +580,15 @@ function Invoke-UserDataBackup {
 
         foreach ($sourceFolder in $sourcePaths) {
             $folderName = Split-Path $sourceFolder -Leaf
-            $destinationFolder = Join-Path $destinationPath $folderName
+            $destinationFolder = Format-AegisRobocopyPath -Path (Join-Path $destinationPath $folderName)
+            $sourceClean = Format-AegisRobocopyPath -Path $sourceFolder
             
             Write-Host "`n[ROBOCOPY] Procesando: $folderName" -ForegroundColor Cyan
-            $currentArgs = @("`"$sourceFolder`"", "`"$destinationFolder`"") + $folderArgs + $logArg
+            $currentArgs = @($sourceClean, $destinationFolder) + $folderArgs + @($logArg)
             
-            $proc = Start-Process "robocopy.exe" -ArgumentList $currentArgs -Wait -NoNewWindow -PassThru
+            $proc = Invoke-AegisNativeProcess -FilePath 'robocopy.exe' -ArgumentList $currentArgs -TimeoutSeconds 43200 -ValidExitCodes @(0,1,2,3,4,5,6,7) -StreamOutput -NoThrow
             
-            if ($proc.ExitCode -ge 8) {
+            if (-not $proc.Succeeded) {
                 $operationSucceeded = $false
                 Write-Host "   [!] Errores detectados (Cod: $($proc.ExitCode))." -ForegroundColor Red
             } else {
@@ -596,10 +611,12 @@ function Invoke-UserDataBackup {
         switch ($verificationType) {
             'Fast' {
                 $verificationModeForCopy = if ($safeMove) { 'Copy' } else { $Mode }
-                Invoke-BackupRobocopyVerification -logFile $logFile -baseRoboCopyArgs $baseRoboCopyArgs -backupType $backupType -sourcePaths $sourcePaths -destinationPath $destinationPath -Mode $verificationModeForCopy | Out-Null
+                $verifyExcludes = if ($safeMove) { @() } else { $excludeDirs }
+                Invoke-BackupRobocopyVerification -logFile $logFile -baseRoboCopyArgs $baseRoboCopyArgs -backupType $backupType -sourcePaths $sourcePaths -destinationPath $destinationPath -Mode $verificationModeForCopy -ExcludeDirs $verifyExcludes | Out-Null
             }
             'Deep' {
-                Invoke-BackupHashVerification -sourcePaths $sourcePaths -destinationPath $destinationPath -backupType $backupType -logFile $logFile | Out-Null
+                $hashExcludes = if ($safeMove) { @() } else { $excludedDirNames }
+                Invoke-BackupHashVerification -sourcePaths $sourcePaths -destinationPath $destinationPath -backupType $backupType -logFile $logFile -ExcludedDirNames $hashExcludes | Out-Null
             }
         }
     } catch {
@@ -989,9 +1006,13 @@ function Show-UserDataBackupMenu {
             $grid.Rows.Clear()
         }
         $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
-        $dialog.Description = 'Selecciona una carpeta de origen'
-        if ($dialog.ShowDialog($form) -ne [System.Windows.Forms.DialogResult]::OK) { return }
-        $fullPath = (Get-Item -LiteralPath $dialog.SelectedPath -ErrorAction Stop).FullName
+        $selectedPath = $null
+        try {
+            $dialog.Description = 'Selecciona una carpeta de origen'
+            if ($dialog.ShowDialog($form) -ne [System.Windows.Forms.DialogResult]::OK) { return }
+            $selectedPath = $dialog.SelectedPath
+        } finally { $dialog.Dispose() }
+        $fullPath = (Get-Item -LiteralPath $selectedPath -ErrorAction Stop).FullName
         $duplicate = @($grid.Rows | Where-Object { ([string]$_.Cells['Path'].Value).Equals($fullPath, [StringComparison]::OrdinalIgnoreCase) }).Count -gt 0
         if (-not $duplicate) {
             $displayName = Split-Path $fullPath -Leaf
@@ -1010,12 +1031,16 @@ function Show-UserDataBackupMenu {
             $grid.Rows.Clear()
         }
         $dialog = New-Object System.Windows.Forms.OpenFileDialog
-        $dialog.Title = 'Selecciona uno o varios archivos de origen'
-        $dialog.Filter = 'Todos los archivos (*.*)|*.*'
-        $dialog.Multiselect = $true
-        $dialog.CheckFileExists = $true
-        if ($dialog.ShowDialog($form) -ne [System.Windows.Forms.DialogResult]::OK) { return }
-        foreach ($filePath in $dialog.FileNames) {
+        $pickedFiles = @()
+        try {
+            $dialog.Title = 'Selecciona uno o varios archivos de origen'
+            $dialog.Filter = 'Todos los archivos (*.*)|*.*'
+            $dialog.Multiselect = $true
+            $dialog.CheckFileExists = $true
+            if ($dialog.ShowDialog($form) -ne [System.Windows.Forms.DialogResult]::OK) { return }
+            $pickedFiles = @($dialog.FileNames)
+        } finally { $dialog.Dispose() }
+        foreach ($filePath in $pickedFiles) {
             $fullPath = (Get-Item -LiteralPath $filePath -ErrorAction Stop).FullName
             $duplicate = @($grid.Rows | Where-Object { ([string]$_.Cells['Path'].Value).Equals($fullPath, [StringComparison]::OrdinalIgnoreCase) }).Count -gt 0
             if (-not $duplicate) {
@@ -1035,17 +1060,19 @@ function Show-UserDataBackupMenu {
 
     $btnDestination.Add_Click({
         $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
-        $dialog.Description = 'Selecciona la carpeta de destino del respaldo'
-        if ($dialog.ShowDialog($form) -eq [System.Windows.Forms.DialogResult]::OK) {
-            $txtDestination.Text = $dialog.SelectedPath
-            & $updateSummary
-        }
+        try {
+            $dialog.Description = 'Selecciona la carpeta de destino del respaldo'
+            if ($dialog.ShowDialog($form) -eq [System.Windows.Forms.DialogResult]::OK) {
+                $txtDestination.Text = $dialog.SelectedPath
+                & $updateSummary
+            }
+        } finally { $dialog.Dispose() }
     })
 
     $btnLogs.Add_Click({
         $logDirectory = Join-Path (Split-Path -Parent $PSScriptRoot) 'Logs'
         if (-not (Test-Path -LiteralPath $logDirectory)) { New-Item -Path $logDirectory -ItemType Directory -Force | Out-Null }
-        Start-Process explorer.exe -ArgumentList @($logDirectory)
+        Start-Process explorer.exe -ArgumentList "`"$logDirectory`""
     })
 
     $btnRelocate.Add_Click({
@@ -1118,8 +1145,10 @@ function Show-UserDataBackupMenu {
     & $loadProfile
     & $updateSummary
 
+    Set-AegisWindowTheme -Form $form
     $dialogResult = $form.ShowDialog()
     $configuration = $form.Tag
+    $toolTip.Dispose()
     $form.Dispose()
     if ($dialogResult -ne [System.Windows.Forms.DialogResult]::OK -or -not $configuration) { return }
 

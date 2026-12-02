@@ -1,4 +1,4 @@
-# =================================================================
+﻿# =================================================================
 #  Modulo-Inventario
 #
 #  CONTENIDO   : Show-InventoryMenu
@@ -50,11 +50,11 @@ function Get-DetailedWindowsVersion {
         $fullBuildString = "Build Desconocida"
         $osArch = "Arquitectura Desconocida"
 
-        # Intentamos obtener arquitectura de forma segura
-        try { 
-            $osArch = (Get-ComputerInfo -ErrorAction Stop).OsArchitecture 
-        } catch { 
-            $osArch = $env:PROCESSOR_ARCHITECTURE 
+        # Intentamos obtener arquitectura de forma rapida sin duplicar Get-ComputerInfo
+        try {
+            $osArch = (Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop).OSArchitecture
+        } catch {
+            $osArch = if ([Environment]::Is64BitOperatingSystem) { '64-bit' } else { $env:PROCESSOR_ARCHITECTURE }
         }
 
         # Validacion de datos del registro
@@ -103,7 +103,459 @@ function Get-DetailedWindowsVersion {
     }
 }
 
+# Un valor nulo significa que el controlador no proporcionó una medida.
+function Format-AegisVideoMemory {
+    param($Bytes)
+    if ($null -eq $Bytes) { return 'No disponible' }
+    if ($Bytes -eq 0) { return '0 MiB' }
+    if ($Bytes -lt 1GB) { return ('{0:0.##} MiB' -f ($Bytes / 1MB)) }
+    return ('{0:0.##} GiB' -f ($Bytes / 1GB))
+}
+
+function ConvertFrom-AegisDxDiagMemory {
+    param([string]$Text)
+    if ($Text -notmatch '^\s*(?<n>\d+(?:[.,\s]\d+)*)\s*(?<unit>Mi?B|Gi?B)\s*$') { return }
+    $number = $Matches.n
+    $unit = $Matches.unit
+    # DxDiag normalmente escribe MiB enteros. Aceptar separadores de miles y
+    # decimales locales sin convertir un texto vacío o ilegible en cero.
+    if ($unit -like 'M*' -and $number -match '^\d{1,3}([.,\s])\d{3}(?:\1\d{3})*$') {
+        $number = $number -replace '[.,\s]', ''
+    } elseif ($number -match '^\d+([.,]\d+)?$') {
+        $number = $number.Replace(',', '.')
+    } else { return }
+    $factor = if ($unit -like 'G*') { 1GB } else { 1MB }
+    try { return [uint64]([decimal]::Parse($number, [cultureinfo]::InvariantCulture) * $factor) } catch { return }
+}
+
+function Get-AegisDxDiagMemory {
+    $dxdiag = 'dxdiag.exe'
+    if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
+        $dxdiag = Join-Path $env:windir 'Sysnative\dxdiag.exe'
+    }
+    if (-not (Test-AegisCapability -Command $dxdiag)) { return }
+    $path = Join-Path ([IO.Path]::GetTempPath()) ("AegisDxDiag_" + [guid]::NewGuid().ToString('N') + '.xml')
+    try {
+        $result = Invoke-AegisNativeProcess -FilePath $dxdiag -ArgumentList @('/whql:off','/x',$path) -TimeoutSeconds 90 -NoThrow
+        if (-not $result.Succeeded -or -not (Test-Path -LiteralPath $path)) { return }
+        $xml = Read-AegisSafeXml -Path $path -MaxCharacters 10485760
+        # Incluye adaptadores de renderizado de portátiles sin monitor conectado.
+        foreach ($device in $xml.SelectNodes('/DxDiag/*/*[CardName]')) {
+            $bytes = ConvertFrom-AegisDxDiagMemory $device.DedicatedMemory
+            $source = 'DxDiag (memoria dedicada)'
+            if ($null -eq $bytes) {
+                $display = ConvertFrom-AegisDxDiagMemory $device.DisplayMemory
+                $shared = ConvertFrom-AegisDxDiagMemory $device.SharedMemory
+                if ($null -eq $display -or $null -eq $shared -or $display -lt $shared) { continue }
+                $bytes = $display - $shared
+                $source = 'DxDiag (total menos compartida)'
+            }
+            [PSCustomObject]@{
+                Name = ([string]$device.CardName).Trim()
+                DeviceKey = ([string]$device.DeviceKey -replace '^Enum\\','').Trim()
+                Bytes = $bytes
+                Source = $source
+            }
+        }
+    } catch {
+        Write-Log -LogLevel WARN -Message "INVENTORY: DxDiag: $($_.Exception.Message)"
+    } finally {
+        Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Get-AegisNvidiaMemory {
+    try {
+        $tool = Get-Command nvidia-smi.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        $path = if ($tool) { $tool.Source } else { Join-Path $env:ProgramFiles 'NVIDIA Corporation\NVSMI\nvidia-smi.exe' }
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return }
+        $result = Invoke-AegisNativeProcess -FilePath $path -ArgumentList @('--query-gpu=name,memory.total','--format=csv,noheader,nounits') -TimeoutSeconds 30 -NoThrow
+        if (-not $result.Succeeded) { return }
+        foreach ($line in ($result.StdOut -split '\r?\n')) {
+            if ($line -match '^(.+),\s*(\d+)\s*$') {
+                $bytes = [uint64]$Matches[2] * 1MB
+                if ($bytes -gt 0) { [PSCustomObject]@{ Name=$Matches[1].Trim(); Bytes=$bytes; Source='NVIDIA-SMI' } }
+            }
+        }
+    } catch { Write-Log -LogLevel WARN -Message "INVENTORY: NVIDIA-SMI: $($_.Exception.Message)" }
+}
+
+function Get-AegisDriverVideoMemory {
+    param([string]$InstanceId)
+    if (-not $InstanceId) { return }
+    try {
+        # Enum apunta a la clave del controlador de esta instancia física.
+        $driver = (Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Enum\$InstanceId" -Name Driver -ErrorAction Stop).Driver
+        if ($driver -notmatch '^\{4d36e968-e325-11ce-bfc1-08002be10318\}\\\d{4}$') { return }
+        $key = Get-Item -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Control\Class\$driver" -ErrorAction Stop
+        $name = 'HardwareInformation.qwMemorySize'
+        $value = $key.GetValue($name)
+        if ($value -is [byte[]] -and $value.Length -eq 8) {
+            $value = [BitConverter]::ToUInt64($value, 0)
+        } elseif ($key.GetValueKind($name) -ne [Microsoft.Win32.RegistryValueKind]::QWord) { return }
+        if ($value -gt 0 -and $value -ne [uint32]::MaxValue -and $value -lt [int64]::MaxValue) {
+            [PSCustomObject]@{ Bytes=[uint64]$value; Source='Registro del adaptador (64 bits)' }
+        }
+    } catch { return }
+}
+
+function Get-AegisVideoInventory {
+    try { $controllers = @(Get-CimInstance -ClassName Win32_VideoController -ErrorAction Stop) }
+    catch { $controllers = @(); Write-Log -LogLevel WARN -Message "INVENTORY: GPU: $($_.Exception.Message)" }
+
+    $seen = @{}
+    $adapters = @(foreach ($controller in $controllers) {
+        $id = [string]$controller.PNPDeviceID
+        $key = if ($id) { $id } else { $controller.DeviceID }
+        if ($key -and $seen.ContainsKey($key)) { continue }
+        if ($key) { $seen[$key] = $true }
+        $controller
+    })
+    $nvidia = @()
+    if ($adapters.Name -match 'NVIDIA') { $nvidia = @(Get-AegisNvidiaMemory) }
+    $dxdiag = $null
+    $rows = @(foreach ($adapter in $adapters) {
+        $name = ([string]$adapter.Name).Trim()
+        $id = [string]$adapter.PNPDeviceID
+        $physical = $id -notmatch '^(ROOT|SWD|RDP|UMB)\\' -and $name -notmatch 'remote|virtual|mirror|indirect display'
+        $reading = $null
+        $uniqueName = $name -and @($adapters | Where-Object { ([string]$_.Name).Trim() -eq $name }).Count -eq 1
+        if ($uniqueName) {
+            $candidates = @($nvidia | Where-Object { $_.Name -eq $name })
+            if ($candidates.Count -eq 1) { $reading = $candidates[0] }
+        }
+        if ($null -eq $reading) { $reading = Get-AegisDriverVideoMemory $id }
+        if ($null -eq $reading) {
+            if ($null -eq $dxdiag) { $dxdiag = @(Get-AegisDxDiagMemory) }
+            $candidates = @($dxdiag | Where-Object { $id -and $_.DeviceKey -eq $id })
+            if (-not $candidates.Count -and $uniqueName) {
+                $candidates = @($dxdiag | Where-Object {
+                    $_.Name -eq $name -and (-not $_.DeviceKey -or -not $id -or
+                        $id.StartsWith(($_.DeviceKey + '\'), [StringComparison]::OrdinalIgnoreCase))
+                })
+            }
+            # Un adaptador puede figurar varias veces (una por cada pantalla).
+            if ($candidates.Count -and @($candidates.Bytes | Sort-Object -Unique).Count -eq 1) { $reading = $candidates[0] }
+        }
+        $bytes = $reading.Bytes
+        $source = if ($reading) { $reading.Source } else { 'Sin lectura fiable' }
+        $vramGB = $null
+        if ($null -ne $bytes) { $vramGB = [math]::Round($bytes / 1GB, 2) }
+        $vramDisplay = Format-AegisVideoMemory $bytes
+        [PSCustomObject]@{
+            Name              = $name
+            DriverVersion     = $adapter.DriverVersion
+            PNPDeviceID       = $id
+            IsPhysicalAdapter = $physical
+            VRAM_Bytes        = $bytes
+            VRAM_GB           = $vramGB
+            VRAM_Display      = $vramDisplay
+            VRAM_Source       = $source
+            VRAM_Reliable     = ($null -ne $bytes)
+        }
+    })
+    $physicalRows = @($rows | Where-Object IsPhysicalAdapter)
+    $known = @($physicalRows | Where-Object VRAM_Reliable)
+    [uint64]$subtotal = 0
+    foreach ($row in $known) { $subtotal += $row.VRAM_Bytes }
+    $total = $null
+    $display = 'No disponible'
+    if ($known.Count -gt 0) {
+        $display = Format-AegisVideoMemory $subtotal
+        if ($known.Count -eq $physicalRows.Count) { $total = $subtotal }
+        else { $display += " confirmados ($($known.Count) de $($physicalRows.Count) GPU físicas con lectura)" }
+    }
+    [PSCustomObject]@{ GPU=$rows; VRAMTotalBytes=$total; VRAMTotalDisplay=$display }
+}
+
+# IWSCProductList e IWscProduct exponen el estado y las firmas por separado
+# (iwscapi.h). Los números de estas enumeraciones no son el productState de CIM.
+function Get-AegisWscAntivirus {
+    if (-not ('Aegis.Inventory.Wsc' -as [type])) {
+        Add-Type -ErrorAction Stop -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+
+namespace Aegis.Inventory {
+    [ComImport, Guid("722A338C-6E8E-4E72-AC27-1417FB0C81C2"),
+     InterfaceType(ComInterfaceType.InterfaceIsDual)]
+    internal interface IProductList {
+        void Initialize(uint provider);
+        int GetCount();
+        [return: MarshalAs(UnmanagedType.Interface)] IProduct GetItem(uint index);
+    }
+    [ComImport, Guid("8C38232E-3A45-4A27-92B0-1A16A975F669"),
+     InterfaceType(ComInterfaceType.InterfaceIsDual)]
+    internal interface IProduct {
+        [return: MarshalAs(UnmanagedType.BStr)] string GetName();
+        int GetState();
+        int GetSignatures();
+    }
+    public class WscEntry {
+        public string Name;
+        public int State = -1;
+        public int Signatures = -1;
+    }
+    public static class Wsc {
+        public static List<WscEntry> Read() {
+            var clsid = new Guid("17072F7B-9ABE-4A74-A261-1EB76B55107A");
+            var list = (IProductList)Activator.CreateInstance(Type.GetTypeFromCLSID(clsid, true));
+            try {
+                list.Initialize(4); // WSC_SECURITY_PROVIDER_ANTIVIRUS
+                var rows = new List<WscEntry>();
+                int count = list.GetCount();
+                for (uint i = 0; i < count; i++) {
+                    var product = list.GetItem(i);
+                    try {
+                        var row = new WscEntry { Name = product.GetName() };
+                        try { row.State = product.GetState(); } catch (COMException) { }
+                        try { row.Signatures = product.GetSignatures(); } catch (COMException) { }
+                        rows.Add(row);
+                    } finally { Marshal.ReleaseComObject(product); }
+                }
+                return rows;
+            } finally { Marshal.ReleaseComObject(list); }
+        }
+    }
+}
+'@
+    }
+    [Aegis.Inventory.Wsc]::Read()
+}
+
+function Get-AegisAntivirusInventory {
+    $products = @()
+    $notice = ''
+    try {
+        $products = @(foreach ($av in (Get-AegisWscAntivirus)) {
+            $state = switch ($av.State) { 0 {'Activo'} 1 {'Desactivado'} 2 {'En pausa'} 3 {'Caducado'} default {'Sin verificar'} }
+            $signatures = switch ($av.Signatures) { 0 {'Desactualizadas'} 1 {'Al día'} default {'Sin dato'} }
+            [PSCustomObject]@{ DisplayName=$av.Name; Estado=$state; TiempoReal='Sin dato'; Firmas=$signatures; Fuente='Centro de seguridad de Windows' }
+        })
+    } catch {
+        try {
+            $registered = @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction Stop)
+            $products = @(foreach ($av in $registered) {
+                [PSCustomObject]@{ DisplayName=$av.displayName; Estado='Sin verificar'; TiempoReal='Sin dato'; Firmas='Sin dato'; Fuente='SecurityCenter2 (registro)' }
+            })
+        } catch {
+            $notice = 'No se pudo consultar la lista de antivirus registrados en Windows.'
+        }
+    }
+    if (-not $notice -and -not $products.Count) { $notice = 'El Centro de seguridad de Windows no informa antivirus registrados.' }
+
+    # Defender también puede estar presente en modo pasivo junto a otro producto.
+    $mp = try { Get-MpComputerStatus -ErrorAction Stop } catch { $null }
+    if ($null -ne $mp) {
+        $defenderNames = '^(?:(?:Windows|Microsoft) Defender(?: Antivirus)?|Antivirus (?:de )?(?:Windows|Microsoft) Defender)$'
+        $defenderRows = @($products | Where-Object { $_.DisplayName -match $defenderNames })
+        $defender = $defenderRows | Select-Object -First 1
+        if ($defenderRows.Count -gt 1) {
+            $products = @($products | Where-Object { $_.DisplayName -notmatch $defenderNames }) + @($defender)
+        }
+        if (-not $defender) {
+            $defender = [PSCustomObject]@{ DisplayName='Microsoft Defender Antivirus'; Estado='Sin verificar'; TiempoReal='Sin dato'; Firmas='Sin dato'; Fuente='' }
+            $products += $defender
+        }
+        if ($defender.Fuente) { $defender.Fuente += ' / ' }
+        $defender.Fuente += 'Microsoft Defender'
+        $mode = ([string]$mp.AMRunningMode).Trim()
+        if ($mode -match 'passive|pasivo') { $defender.Estado = 'Modo pasivo' }
+        elseif ($mode -match 'EDR') { $defender.Estado = $mode }
+        elseif ($mp.AntivirusEnabled -eq $false) { $defender.Estado = 'Desactivado' }
+        elseif ($mode -eq 'Normal' -or (-not $mode -and $mp.AntivirusEnabled -eq $true)) { $defender.Estado = 'Activo' }
+        elseif ($mode) { $defender.Estado = $mode }
+        if ($null -ne $mp.RealTimeProtectionEnabled) {
+            $defender.TiempoReal = if ($mp.RealTimeProtectionEnabled) { 'Activada' } else { 'Desactivada' }
+        }
+        if ($null -ne $mp.DefenderSignaturesOutOfDate) {
+            $defender.Firmas = if ($mp.DefenderSignaturesOutOfDate) { 'Desactualizadas' } else { 'Al día' }
+        }
+    }
+    [PSCustomObject]@{ Products=@($products | Sort-Object DisplayName, Estado, TiempoReal, Firmas -Unique); Notice=$notice }
+}
+
 # --- FUNCIoN AUXILIAR 1: Recopilador de Datos Exhaustivo ---
+
+function Get-AegisServiceDetails {
+    param($ComputerInfo)
+    $make = $ComputerInfo.CsManufacturer
+    $model = $ComputerInfo.CsModel
+    if (-not $make -or -not $model) {
+        try {
+            $system = Get-CimInstance Win32_ComputerSystem -Property Manufacturer,Model -ErrorAction Stop
+            if (-not $make) { $make = $system.Manufacturer }
+            if (-not $model) { $model = $system.Model }
+        } catch { }
+    }
+    $serial = try { (Get-CimInstance Win32_BIOS -ErrorAction Stop).SerialNumber } catch { $null }
+    $deviceNote = ''
+    $issues = @()
+    try {
+        $devices = @(Get-CimInstance Win32_PnPEntity -Filter 'ConfigManagerErrorCode <> 0' -ErrorAction Stop)
+        $versions = @{}
+        if ($devices.Count) {
+            try {
+                foreach ($driver in (Get-CimInstance Win32_PnPSignedDriver -Property DeviceID,DriverVersion -ErrorAction Stop)) {
+                    if ($driver.DeviceID) { $versions[$driver.DeviceID] = $driver.DriverVersion }
+                }
+            } catch { }
+        }
+        $issues = @(foreach ($dev in $devices) {
+            if ($null -ne $dev.ConfigManagerErrorCode -and $dev.ConfigManagerErrorCode -ne 0) {
+                $version = if ($dev.DeviceID) { $versions[$dev.DeviceID] }
+                [pscustomobject]@{ Nombre=$dev.Name; Codigo=$dev.ConfigManagerErrorCode; Controlador=$version; Instancia=$dev.DeviceID }
+            }
+        })
+        if (-not $issues.Count) { $deviceNote = 'Windows no informó dispositivos con error.' }
+    } catch { $deviceNote = 'No se pudo consultar el estado de los dispositivos.' }
+
+    $batteries = @()
+    $batteryNote = ''
+    try {
+        $designs = @(Get-CimInstance -Namespace root/wmi -ClassName BatteryStaticData -ErrorAction Stop)
+        $capacities = @{}
+        try {
+            foreach ($bat in (Get-CimInstance -Namespace root/wmi -ClassName BatteryFullChargedCapacity -ErrorAction Stop)) {
+                if ($bat.InstanceName) { $capacities[$bat.InstanceName] = $bat.FullChargedCapacity }
+            }
+        } catch { }
+        $batteries = @(foreach ($bat in $designs) {
+            $full = if ($bat.InstanceName) { $capacities[$bat.InstanceName] }
+            $design = $bat.DesignedCapacity
+            if ($design -le 0 -or $design -eq [uint32]::MaxValue) { $design = $null }
+            if ($full -le 0 -or $full -eq [uint32]::MaxValue) { $full = $null }
+            $health = if ($design -and $full) { [math]::Round(100.0 * $full / $design, 1) }
+            [pscustomobject]@{ Bateria=$bat.DeviceName; Diseno_mWh=$design; CargaCompleta_mWh=$full; Salud_pct=$health }
+        })
+        if (-not $batteries.Count) { $batteryNote = 'Windows no informó baterías.' }
+    } catch { $batteryNote = 'Información de batería no disponible.' }
+    [pscustomobject]@{
+        Fabricante=$make; Modelo=$model; Serie=$serial
+        Problemas=$issues; NotaDispositivos=$deviceNote; Baterias=$batteries; NotaBateria=$batteryNote
+    }
+}
+
+# Las filas compartidas mantienen las mismas lecturas en los tres formatos.
+function Get-AegisServiceRows {
+    param($Data, [switch]$HideSerial)
+    $detail = $Data.Service
+    foreach ($field in @('Fabricante','Modelo','Serie')) {
+        if ($HideSerial -and $field -eq 'Serie') { continue }
+        $value = $detail.$field
+        if (-not $value) { $value = 'Sin dato' }
+        [pscustomobject]@{Grupo='Equipo'; Concepto=$field; Detalle=$value}
+    }
+    foreach ($issue in $detail.Problemas) {
+        $version = if ($issue.Controlador) { $issue.Controlador } else { 'Sin dato' }
+        [pscustomobject]@{Grupo='Dispositivos'; Concepto=$issue.Nombre; Detalle="Código $($issue.Codigo) · Controlador: $version"}
+    }
+    if ($detail.NotaDispositivos) { [pscustomobject]@{Grupo='Dispositivos';Concepto='Consulta';Detalle=$detail.NotaDispositivos} }
+    foreach ($bat in $detail.Baterias) {
+        $parts = foreach ($item in @(@('Diseño','Diseno_mWh','mWh'),@('Carga completa','CargaCompleta_mWh','mWh'),@('Salud estimada','Salud_pct','%'))) {
+            $n = $bat.($item[1])
+            if ($null -ne $n) { "$($item[0]): $n $($item[2])" } else { "$($item[0]): sin dato" }
+        }
+        [pscustomobject]@{Grupo='Batería';Concepto=$bat.Bateria;Detalle=($parts -join ' · ')}
+    }
+    if ($detail.NotaBateria) { [pscustomobject]@{Grupo='Batería';Concepto='Consulta';Detalle=$detail.NotaBateria} }
+}
+
+function ConvertTo-AegisServiceTable {
+    param($Rows)
+    $lines = foreach ($row in $Rows) {
+        $cells = foreach ($cell in @($row.Grupo,$row.Concepto,$row.Detalle)) { '<td>' + (ConvertTo-AegisHtmlSafe $cell) + '</td>' }
+        '<tr>' + ($cells -join '') + '</tr>'
+    }
+    '<table><thead><tr><th>Sección</th><th>Concepto</th><th>Resultado</th></tr></thead><tbody>' + ($lines -join '') + '</tbody></table>'
+}
+
+function New-AegisServicePage {
+    param([string]$Title,[string]$Subtitle,$Rows)
+    $safeTitle = ConvertTo-AegisHtmlSafe $Title
+    $safeSubtitle = ConvertTo-AegisHtmlSafe $Subtitle
+    $table = ConvertTo-AegisServiceTable $Rows
+    @"
+<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>$safeTitle</title><style>body{font:16px/1.5 system-ui,sans-serif;color:#193047;max-width:960px;margin:4vh auto;padding:0 1rem}header{border-bottom:4px solid #148093}h1{margin-bottom:0}table{width:100%;border-collapse:collapse;margin:1.5rem 0}th,td{text-align:left;vertical-align:top;padding:.6rem;border-bottom:1px solid #bdcdd5;overflow-wrap:anywhere}th{background:#e4f2f4}tr{break-inside:avoid}</style></head>
+<body><header><p>Aegis Phoenix Suite</p><h1>$safeTitle</h1><p>$safeSubtitle</p></header>$table</body></html>
+"@
+}
+
+function New-AegisClientPage {
+    param($Data,$Reveal)
+    $rows = @(
+        Get-AegisServiceRows $Data -HideSerial:('Serie' -notin $Reveal)
+        foreach ($key in @('WindowsVersion','Procesador','MemoriaTotalGB')) {
+            $label = @{WindowsVersion='Windows';Procesador='Procesador';MemoriaTotalGB='RAM instalada (GiB)'}[$key]
+            [pscustomobject]@{Grupo='Sistema';Concepto=$label;Detalle=$Data.System.$key}
+        }
+        foreach ($gpu in $Data.Hardware.GPU) { [pscustomobject]@{Grupo='Gráficos';Concepto=$gpu.Name;Detalle=$gpu.VRAM_Display} }
+        foreach ($disk in $Data.PhysicalDisks) { [pscustomobject]@{Grupo='Almacenamiento';Concepto=$disk.FriendlyName;Detalle=$disk.HealthStatus} }
+        foreach ($av in $Data.Security.Antivirus) { [pscustomobject]@{Grupo='Antivirus';Concepto=$av.DisplayName;Detalle=$av.Estado} }
+        if ($Data.Security.AntivirusNotice) { [pscustomobject]@{Grupo='Antivirus';Concepto='Consulta';Detalle=$Data.Security.AntivirusNotice} }
+        if ('Usuarios' -in $Reveal) { foreach ($u in $Data.LocalUsers) { [pscustomobject]@{Grupo='Usuarios';Concepto='Cuenta local';Detalle=$u.Name} } }
+        if ('MAC' -in $Reveal) { foreach ($net in $Data.Network) { [pscustomobject]@{Grupo='Red';Concepto=$net.Name;Detalle=$net.MacAddress} } }
+    )
+    New-AegisServicePage 'Resumen del equipo para el cliente' $Data.ReportDate $rows
+}
+
+function New-AegisServiceSnapshot {
+    param($Data)
+    $machine = try { [string](Get-CimInstance Win32_ComputerSystemProduct -ErrorAction Stop).UUID } catch { '' }
+    if ($machine -notmatch '^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$' -or $machine -match '^(?:[0-]+|[f-]+)$') {
+        $machine = [string]$Data.System.Hostname
+    }
+    if (-not $machine) { throw 'No se pudo identificar el equipo para la comparación.' }
+    $groups = [ordered]@{
+        RAM=@("Total: $($Data.System.MemoriaTotalGB) GiB")
+        Discos=@(); Controladores=@(); Aplicaciones=@(); Antivirus=@(); Dispositivos=@()
+    }
+    $unknown = @()
+    if (-not ($Data.System.MemoriaTotalGB -as [double])) { $unknown += 'RAM' }
+    foreach ($r in $Data.RAMDetails) { $groups.RAM += "$($r.DeviceLocator): $($r.Capacity / 1GB) GiB · $($r.PartNumber) · $($r.Speed) MHz" }
+    $groups.Discos = @(foreach ($d in $Data.PhysicalDisks) {
+        $capacity = if ($d.SizeBytes -gt 0) { "$([math]::Round($d.SizeBytes / 1GB, 1)) GiB" } else { 'Capacidad sin dato' }
+        "$($d.FriendlyName) · $capacity · $($d.SerialNumber) · $($d.HealthStatus)"
+    })
+    if (-not $groups.Discos.Count) { $unknown += 'Discos' }
+    try {
+        $groups.Controladores = @(foreach ($d in (Get-CimInstance Win32_PnPSignedDriver -Property DeviceName,DeviceID,DriverVersion -ErrorAction Stop)) {
+            "$($d.DeviceName) · $($d.DeviceID) · $($d.DriverVersion)"
+        })
+        if (-not $groups.Controladores.Count) { $unknown += 'Controladores' }
+    } catch { $unknown += 'Controladores' }
+    $groups.Aplicaciones = @(foreach ($app in $Data.Software) { "$($app.DisplayName) · $($app.Publisher) · $($app.DisplayVersion)" })
+    if (-not $groups.Aplicaciones.Count) { $unknown += 'Aplicaciones' }
+    $groups.Antivirus = @(foreach ($av in $Data.Security.Antivirus) { "$($av.DisplayName) · $($av.Estado) · Tiempo real: $($av.TiempoReal) · Firmas: $($av.Firmas)" })
+    if ($Data.Security.AntivirusNotice -match 'No se pudo') { $unknown += 'Antivirus' }
+    $groups.Dispositivos = @(foreach ($dev in $Data.Service.Problemas) { "$($dev.Nombre) · $($dev.Instancia) · Código $($dev.Codigo)" })
+    if ($Data.Service.NotaDispositivos -match 'No se pudo') { $unknown += 'Dispositivos' }
+    [pscustomobject]@{Version=1;Equipo=$machine;Fecha=$Data.ReportDate;Grupos=[pscustomobject]$groups;Incompletos=$unknown}
+}
+
+function Compare-AegisServiceSnapshot {
+    param($Before,$After)
+    if ($Before.Version -ne 1 -or -not $Before.Fecha -or $Before.Equipo -ne $After.Equipo) { throw 'La captura es incompatible o pertenece a otro equipo.' }
+    foreach ($field in $After.Grupos.PSObject.Properties.Name) {
+        if (-not $Before.Grupos.PSObject.Properties[$field]) { throw "La captura carece de la sección $field." }
+        if ($field -in $Before.Incompletos -or $field -in $After.Incompletos) {
+            [pscustomobject]@{Grupo=$field;Concepto='Sin comparación';Detalle='Faltan datos en alguna de las capturas.'}
+            continue
+        }
+        $old = [string[]]@($Before.Grupos.$field)
+        $new = [string[]]@($After.Grupos.$field)
+        $diff = @(Compare-Object -ReferenceObject $old -DifferenceObject $new)
+        if (-not $diff.Count) {
+            [pscustomobject]@{Grupo=$field;Concepto='Sin cambios';Detalle='Coinciden las dos capturas.'}
+        }
+        foreach ($change in $diff) {
+            $label = if ($change.SideIndicator -eq '<=') { 'Antes' } else { 'Después' }
+            [pscustomobject]@{Grupo=$field;Concepto=$label;Detalle=$change.InputObject}
+        }
+    }
+}
 
 function Get-SystemInventoryData {
     Write-Host "`n[+] Recopilando informacion exhaustiva del sistema. Esto puede tardar un momento..." -ForegroundColor Yellow
@@ -140,6 +592,9 @@ function Get-SystemInventoryData {
         "No disponible"
     }
 
+    $memoriaEnUsoPorc = if ($osInfo.TotalVisibleMemorySize -gt 0) {
+        [math]::Round((($osInfo.TotalVisibleMemorySize - $osInfo.FreePhysicalMemory) / $osInfo.TotalVisibleMemorySize) * 100, 2)
+    } else { "No disponible" }
     $systemData = @{
         WindowsVersion = Get-DetailedWindowsVersion
         Hostname = $csInfo.CsName
@@ -147,313 +602,11 @@ function Get-SystemInventoryData {
         Nucleos = "$physicalCores fisicos. $($csInfo.CsNumberOfLogicalProcessors) logicos."
         MemoriaTotalGB = $memoriaTotalGB
         MemoriaMaxGB   = $maxRamGB  # <--- Agregado aqui
-        MemoriaEnUsoPorc = if ($osInfo.TotalVisibleMemorySize -gt 0) { [math]::Round((($osInfo.TotalVisibleMemorySize - $osInfo.FreePhysicalMemory) / $osInfo.TotalVisibleMemorySize) * 100, 2) } else { "No disponible" }
+        MemoriaEnUsoPorc = $memoriaEnUsoPorc
         Uptime = "$($uptime.Days) dias, $($uptime.Hours) horas, $($uptime.Minutes) minutos"
     }
 
-    # -- Hardware Detallado --
-    # Win32_VideoController.AdapterRAM es UInt32 y puede truncar la VRAM de
-    # tarjetas con mas de 4 GB. Se prioriza el controlador NVIDIA y despues el
-    # valor QWORD de 64 bits publicado por el controlador en el registro.
-    $convertVideoMemoryToBytes = {
-        param($Value)
-
-        if ($null -eq $Value) { return [uint64]0 }
-        try {
-            if ($Value -is [byte[]]) {
-                if ($Value.Length -ge 8) { return [BitConverter]::ToUInt64($Value, 0) }
-                if ($Value.Length -ge 4) { return [uint64][BitConverter]::ToUInt32($Value, 0) }
-                return [uint64]0
-            }
-            if ($Value -is [int32] -and $Value -lt 0) {
-                return [uint64][BitConverter]::ToUInt32([BitConverter]::GetBytes([int32]$Value), 0)
-            }
-            return [uint64]$Value
-        } catch {
-            return [uint64]0
-        }
-    }
-
-    $normalizeGpuName = {
-        param([string]$Name)
-        if ([string]::IsNullOrWhiteSpace($Name)) { return "" }
-        return [regex]::Replace($Name.ToLowerInvariant(), '[^a-z0-9]', '')
-    }
-
-    # NVIDIA-SMI informa la memoria fisica total en MiB sin el limite UInt32.
-    $nvidiaMemory = @()
-    try {
-        $nvidiaSmiCommand = Get-Command "nvidia-smi.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
-        $nvidiaSmiPath = if ($nvidiaSmiCommand) { $nvidiaSmiCommand.Source } else { $null }
-        if ([string]::IsNullOrWhiteSpace($nvidiaSmiPath)) {
-            $defaultNvidiaSmi = Join-Path $env:ProgramFiles "NVIDIA Corporation\NVSMI\nvidia-smi.exe"
-            if (Test-Path -LiteralPath $defaultNvidiaSmi -PathType Leaf) { $nvidiaSmiPath = $defaultNvidiaSmi }
-        }
-
-        if (-not [string]::IsNullOrWhiteSpace($nvidiaSmiPath)) {
-            $nvidiaResult = Invoke-AegisNativeProcess -FilePath $nvidiaSmiPath -ArgumentList @(
-                '--query-gpu=name,memory.total','--format=csv,noheader,nounits'
-            ) -TimeoutSeconds 30 -ValidExitCodes @(0)
-            if ($nvidiaResult.Succeeded) {
-                $nvidiaMemory = @($nvidiaResult.StdOut -split "`r?`n" | ForEach-Object {
-                    $line = ([string]$_).Trim()
-                    $separator = $line.LastIndexOf(',')
-                    if ($separator -gt 0) {
-                        $gpuName = $line.Substring(0, $separator).Trim()
-                        $memoryText = $line.Substring($separator + 1).Trim()
-                        [double]$memoryMiB = 0
-                        if ([double]::TryParse($memoryText, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$memoryMiB) -and $memoryMiB -gt 0) {
-                            [PSCustomObject]@{
-                                Name  = $gpuName
-                                Bytes = [uint64][math]::Round($memoryMiB * 1MB)
-                            }
-                        }
-                    }
-                })
-            }
-        }
-    } catch {
-        $nvidiaMemory = @()
-    }
-
-    # DXDiag ofrece una fuente neutral para AMD, Intel y NVIDIA. Se utiliza
-    # antes del registro y se descarta el XML temporal inmediatamente.
-    $dxdiagMemory = @()
-    $parseDxDiagMemory = {
-        param([string]$Text)
-        if ([string]::IsNullOrWhiteSpace($Text)) { return [uint64]0 }
-        $match = [regex]::Match($Text, '(?<value>[0-9]+(?:[\.,][0-9]+)?)\s*(?<unit>GB|GiB|MB|MiB)', 'IgnoreCase')
-        if (-not $match.Success) { return [uint64]0 }
-        [double]$numericValue = 0
-        $normalizedValue = $match.Groups['value'].Value.Replace(',', '.')
-        if (-not [double]::TryParse($normalizedValue, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$numericValue)) { return [uint64]0 }
-        if ($match.Groups['unit'].Value -match '^G') { return [uint64][math]::Round($numericValue * 1GB) }
-        return [uint64][math]::Round($numericValue * 1MB)
-    }
-    $dxdiagPath = Join-Path ([System.IO.Path]::GetTempPath()) ("AegisDxDiag_" + [guid]::NewGuid().ToString('N') + '.xml')
-    try {
-        if (Test-AegisCapability -Command 'dxdiag.exe') {
-            $dxdiagResult = Invoke-AegisNativeProcess -FilePath 'dxdiag.exe' -ArgumentList @('/whql:off', '/x', $dxdiagPath) -TimeoutSeconds 90 -NoThrow
-            if ($dxdiagResult.Succeeded -and (Test-Path -LiteralPath $dxdiagPath)) {
-                $dxdiagXml = Read-AegisSafeXml -Path $dxdiagPath -MaxCharacters 10485760
-                $dxdiagMemory = @($dxdiagXml.DxDiag.DisplayDevices.DisplayDevice | ForEach-Object {
-                    # DisplayMemory suele ser dedicada + compartida y por eso
-                    # sobrestima la VRAM. DedicatedMemory es la magnitud correcta.
-                    [uint64]$bytes = & $parseDxDiagMemory ([string]$_.DedicatedMemory)
-                    $source = 'DXDiag DedicatedMemory'
-                    if ($bytes -eq 0) {
-                        [uint64]$displayBytes = & $parseDxDiagMemory ([string]$_.DisplayMemory)
-                        [uint64]$sharedBytes = & $parseDxDiagMemory ([string]$_.SharedMemory)
-                        if ($displayBytes -gt $sharedBytes) {
-                            $bytes = $displayBytes - $sharedBytes
-                            $source = 'DXDiag DisplayMemory - SharedMemory'
-                        }
-                    }
-                    if ($bytes -gt 0 -and $bytes -le 256GB) {
-                        [PSCustomObject]@{ Name=[string]$_.CardName; Bytes=$bytes; Source=$source }
-                    }
-                })
-            }
-        }
-    } catch {
-        Write-Log -LogLevel WARN -Message "INVENTORY: DXDiag no pudo proporcionar VRAM: $($_.Exception.Message)"
-    } finally {
-        if (Test-Path -LiteralPath $dxdiagPath) { Remove-Item -LiteralPath $dxdiagPath -Force -ErrorAction SilentlyContinue }
-    }
-
-    # Reunir valores de memoria publicados por los controladores de pantalla.
-    $gpuRegistryEntries = New-Object System.Collections.Generic.List[object]
-    $addGpuRegistryEntry = {
-        param($RegistryKey)
-
-        try {
-            $properties = Get-ItemProperty -LiteralPath $RegistryKey.PSPath -ErrorAction Stop
-            $memoryBytes = [uint64]0
-            $memorySource = $null
-
-            $qwordProperty = $properties.PSObject.Properties['HardwareInformation.qwMemorySize']
-            if ($qwordProperty) {
-                $memoryBytes = & $convertVideoMemoryToBytes $qwordProperty.Value
-                if ($memoryBytes -gt 0) { $memorySource = 'Registro QWORD (64 bits)' }
-            }
-
-            if ($memoryBytes -eq 0) {
-                $dwordProperty = $properties.PSObject.Properties['HardwareInformation.MemorySize']
-                if ($dwordProperty) {
-                    $memoryBytes = & $convertVideoMemoryToBytes $dwordProperty.Value
-                    if ($memoryBytes -gt 0) { $memorySource = 'Registro DWORD (limitado)' }
-                }
-            }
-
-            # Ignorar valores imposibles o claves que no informan memoria.
-            if ($memoryBytes -gt 0 -and $memoryBytes -le 256GB) {
-                $driverNameProperty = $properties.PSObject.Properties['DriverDesc']
-                $adapterNameProperty = $properties.PSObject.Properties['HardwareInformation.AdapterString']
-                $matchingIdProperty = $properties.PSObject.Properties['MatchingDeviceId']
-                $registryName = if ($adapterNameProperty -and $adapterNameProperty.Value) {
-                    [string]$adapterNameProperty.Value
-                } elseif ($driverNameProperty -and $driverNameProperty.Value) {
-                    [string]$driverNameProperty.Value
-                } else {
-                    ""
-                }
-
-                $gpuRegistryEntries.Add([PSCustomObject]@{
-                    Name       = $registryName
-                    MatchingId = if ($matchingIdProperty) { [string]$matchingIdProperty.Value } else { "" }
-                    Bytes      = $memoryBytes
-                    Source     = $memorySource
-                }) | Out-Null
-            }
-        } catch {
-            # Algunos subdispositivos no permiten leer todas sus propiedades.
-        }
-    }
-
-    $displayClassRoot = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
-    if (Test-Path -LiteralPath $displayClassRoot) {
-        @(Get-ChildItem -LiteralPath $displayClassRoot -ErrorAction SilentlyContinue |
-            Where-Object { $_.PSChildName -match '^\d{4}$' }) | ForEach-Object {
-                & $addGpuRegistryEntry $_
-            }
-    }
-
-    $videoControlRoot = 'HKLM:\SYSTEM\CurrentControlSet\Control\Video'
-    if (Test-Path -LiteralPath $videoControlRoot) {
-        @(Get-ChildItem -LiteralPath $videoControlRoot -ErrorAction SilentlyContinue) | ForEach-Object {
-            @(Get-ChildItem -LiteralPath $_.PSPath -ErrorAction SilentlyContinue |
-                Where-Object { $_.PSChildName -match '^\d{4}$' }) | ForEach-Object {
-                    & $addGpuRegistryEntry $_
-                }
-        }
-    }
-
-    $gpuInfo = try {
-        $gpuControllers = @(Get-CimInstance -ClassName Win32_VideoController -ErrorAction Stop)
-        @($gpuControllers | ForEach-Object {
-            $controller = $_
-            $controllerName = [string]$controller.Name
-            $normalizedControllerName = & $normalizeGpuName $controllerName
-            [uint64]$vramBytes = 0
-            $vramSource = "No disponible"
-
-            # Primera opcion: valor exacto del controlador NVIDIA.
-            $nvidiaMatch = @($nvidiaMemory | Where-Object {
-                $normalizedNvidiaName = & $normalizeGpuName ([string]$_.Name)
-                -not [string]::IsNullOrWhiteSpace($normalizedNvidiaName) -and
-                -not [string]::IsNullOrWhiteSpace($normalizedControllerName) -and
-                ($normalizedNvidiaName -eq $normalizedControllerName -or
-                 $normalizedNvidiaName.Contains($normalizedControllerName) -or
-                 $normalizedControllerName.Contains($normalizedNvidiaName))
-            } | Select-Object -First 1)
-            if ($nvidiaMatch.Count -gt 0) {
-                $vramBytes = [uint64]$nvidiaMatch[0].Bytes
-                $vramSource = "NVIDIA-SMI"
-            }
-
-            # Segunda opcion: DXDiag, neutral entre fabricantes.
-            if ($vramBytes -eq 0) {
-                $dxdiagMatch = @($dxdiagMemory | Where-Object {
-                    $normalizedDxName = & $normalizeGpuName ([string]$_.Name)
-                    -not [string]::IsNullOrWhiteSpace($normalizedDxName) -and
-                    -not [string]::IsNullOrWhiteSpace($normalizedControllerName) -and
-                    ($normalizedDxName -eq $normalizedControllerName -or
-                     $normalizedDxName.Contains($normalizedControllerName) -or
-                     $normalizedControllerName.Contains($normalizedDxName))
-                } | Select-Object -First 1)
-                if ($dxdiagMatch.Count -gt 0) {
-                    $vramBytes = [uint64]$dxdiagMatch[0].Bytes
-                    $vramSource = [string]$dxdiagMatch[0].Source
-                }
-            }
-
-            # Tercera opcion: QWORD del registro, relacionado por PNP o nombre.
-            if ($vramBytes -eq 0) {
-                $controllerPnpId = ([string]$controller.PNPDeviceID).ToLowerInvariant()
-                $registryMatches = @($gpuRegistryEntries | ForEach-Object {
-                    $entry = $_
-                    $score = 0
-                    $entryMatchingId = ([string]$entry.MatchingId).ToLowerInvariant()
-                    $normalizedEntryName = & $normalizeGpuName ([string]$entry.Name)
-                    if (-not [string]::IsNullOrWhiteSpace($entryMatchingId) -and $controllerPnpId.StartsWith($entryMatchingId)) {
-                        $score = 100
-                    } elseif (-not [string]::IsNullOrWhiteSpace($normalizedEntryName) -and
-                              -not [string]::IsNullOrWhiteSpace($normalizedControllerName) -and
-                              ($normalizedEntryName -eq $normalizedControllerName -or
-                               $normalizedEntryName.Contains($normalizedControllerName) -or
-                               $normalizedControllerName.Contains($normalizedEntryName))) {
-                        $score = 50
-                    }
-                    if ($score -gt 0) {
-                        [PSCustomObject]@{ Score = $score; Entry = $entry }
-                    }
-                } | Sort-Object @{Expression='Score'; Descending=$true}, @{Expression={$_.Entry.Bytes}; Descending=$true})
-
-                if ($registryMatches.Count -gt 0) {
-                    $vramBytes = [uint64]$registryMatches[0].Entry.Bytes
-                    $vramSource = [string]$registryMatches[0].Entry.Source
-                }
-            }
-
-            # Ultimo recurso. Este campo puede truncarse por encima de 4 GB.
-            if ($vramBytes -eq 0 -and $controller.AdapterRAM) {
-                $vramBytes = & $convertVideoMemoryToBytes $controller.AdapterRAM
-                if ($vramBytes -gt 0) { $vramSource = "CIM AdapterRAM (limitado a 32 bits)" }
-            }
-
-            $vramGB = if ($vramBytes -gt 0) { [math]::Round($vramBytes / 1GB, 2) } else { $null }
-            $isVirtualAdapter = ([string]$controller.PNPDeviceID -match '^(?i:ROOT|SWD|RDP|UMB)\\') -or
-                ($controllerName -match '(?i)remote|virtual|mirror|indirect display')
-            $isReliableVram = $vramSource -in @(
-                'NVIDIA-SMI', 'DXDiag DedicatedMemory',
-                'DXDiag DisplayMemory - SharedMemory', 'Registro QWORD (64 bits)'
-            )
-            [PSCustomObject]@{
-                Name          = $controllerName
-                DriverVersion = $controller.DriverVersion
-                PNPDeviceID   = $controller.PNPDeviceID
-                IsPhysicalAdapter = -not $isVirtualAdapter
-                VRAM_Bytes    = $vramBytes
-                VRAM_GB       = $vramGB
-                VRAM_Display  = if ($null -ne $vramGB) { "$vramGB GB" } else { "No disponible" }
-                VRAM_Source   = $vramSource
-                VRAM_Reliable = $isReliableVram
-            }
-        })
-    } catch {
-        Write-Warning "No se pudo consultar la informacion de video: $($_.Exception.Message)"
-        @()
-    }
-
-    # Win32_VideoController puede repetir el mismo adaptador (por ejemplo, por
-    # sesiones remotas o capas del controlador). Se conserva una sola entrada
-    # por PNP y, ante duplicados, la que tenga la mejor lectura de VRAM.
-    $gpuInfo = @($gpuInfo |
-        Group-Object {
-            if (-not [string]::IsNullOrWhiteSpace([string]$_.PNPDeviceID)) {
-                ([string]$_.PNPDeviceID).ToUpperInvariant()
-            } else {
-                'NAME:' + (& $normalizeGpuName ([string]$_.Name))
-            }
-        } |
-        ForEach-Object {
-            $_.Group | Sort-Object @{Expression='VRAM_Reliable'; Descending=$true}, @{Expression='VRAM_Bytes'; Descending=$true} | Select-Object -First 1
-        })
-
-    $physicalGpuInfo = @($gpuInfo | Where-Object { $_.IsPhysicalAdapter })
-    $unknownReliableVram = @($physicalGpuInfo | Where-Object { -not $_.VRAM_Reliable -or $_.VRAM_Bytes -le 0 })
-    [uint64]$totalVramBytes = 0
-    foreach ($gpuAdapter in $physicalGpuInfo) {
-        if ($gpuAdapter.VRAM_Bytes -gt 0) { $totalVramBytes += [uint64]$gpuAdapter.VRAM_Bytes }
-    }
-    $totalVramDisplay = if ($physicalGpuInfo.Count -gt 0 -and $unknownReliableVram.Count -eq 0 -and $totalVramBytes -gt 0) {
-        "$([math]::Round($totalVramBytes / 1GB, 2)) GB"
-    } elseif ($unknownReliableVram.Count -gt 0) {
-        "No disponible: faltan datos fiables para $($unknownReliableVram.Count) adaptador(es)"
-    } else {
-        "No disponible"
-    }
-    if ($unknownReliableVram.Count -gt 0) { $totalVramBytes = 0 }
+    $video = Get-AegisVideoInventory
 
     $placaBase = try {
         @(Get-CimInstance -ClassName Win32_BaseBoard -ErrorAction Stop |
@@ -463,8 +616,22 @@ function Get-SystemInventoryData {
     }
     $biosInfo = try {
         $biosVersion = (Get-CimInstance -ClassName Win32_BIOS -ErrorAction Stop).SMBIOSBIOSVersion
-        $firmwareType = if (Test-Path "$env:windir\Boot\EFI") { 'UEFI' } else { 'Legacy' }
-        "Ver. $biosVersion Tipo de Arranque. ($firmwareType)"
+        $firmwareType = 'Desconocido'
+        if (-not [string]::IsNullOrWhiteSpace($env:firmware_type)) {
+            $firmwareType = $env:firmware_type
+        } else {
+            $bcdRes = Invoke-AegisNativeProcess -FilePath 'bcdedit.exe' -ArgumentList @('/enum', '{current}') -TimeoutSeconds 15 -NoThrow
+            if ($bcdRes.Succeeded -and $bcdRes.StdOut -match 'winload\.efi') {
+                $firmwareType = 'UEFI'
+            } elseif ($bcdRes.Succeeded -and $bcdRes.StdOut -match 'winload\.exe') {
+                $firmwareType = 'Legacy'
+            } elseif (Test-Path -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot\State') {
+                $firmwareType = 'UEFI'
+            } else {
+                $firmwareType = 'Legacy'
+            }
+        }
+        "Ver. $biosVersion Tipo de Arranque ($firmwareType)"
     } catch {
         "No disponible"
     }
@@ -473,24 +640,21 @@ function Get-SystemInventoryData {
     $hardwareData = @{
         PlacaBase = $placaBase
         BIOS      = $biosInfo
-        GPU       = $gpuInfo
-        VRAMTotalBytes   = $totalVramBytes
-        VRAMTotalDisplay = $totalVramDisplay
+        GPU       = $video.GPU
+        VRAMTotalBytes   = $video.VRAMTotalBytes
+        VRAMTotalDisplay = $video.VRAMTotalDisplay
     }
 
     # -- Estado de Seguridad --
-    $antivirusInfo = try {
-        @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction Stop)
-    } catch {
-        @()
-    }
+    $avInventory = Get-AegisAntivirusInventory
     $firewallInfo = try {
         @(Get-NetFirewallProfile -ErrorAction Stop)
     } catch {
         @()
     }
     $bitLockerInfo = try {
-        $vol = Get-BitLockerVolume -MountPoint "C:" -ErrorAction Stop
+        $sysDrive = if ([string]::IsNullOrWhiteSpace($env:SystemDrive)) { 'C:' } else { $env:SystemDrive }
+        $vol = Get-BitLockerVolume -MountPoint $sysDrive -ErrorAction Stop
         if ($vol.ProtectionStatus -eq 'On') {
             "Activado (Proteccion: $($vol.ProtectionStatus))"
         } else {
@@ -501,17 +665,19 @@ function Get-SystemInventoryData {
     }
 
     $securityData = @{
-        Antivirus = $antivirusInfo
+        Antivirus = $avInventory.Products
+        AntivirusNotice = $avInventory.Notice
         Firewall  = $firewallInfo
         BitLocker = $bitLockerInfo
     }    
     
     # -- Discos y Red --
     $diskData = try { @(Get-CimInstance -ClassName Win32_LogicalDisk -ErrorAction Stop | Where-Object { $_.DriveType -eq 3 } | ForEach-Object {
+        $usoPorc = if ($_.Size -gt 0) { [math]::Round((($_.Size - $_.FreeSpace) / $_.Size) * 100, 2) } else { 0 }
         [PSCustomObject]@{
             Dispositivo = $_.DeviceID; Nombre = $_.VolumeName; Tipo = $_.FileSystem
             TamanoTotalGB = [math]::Round($_.Size / 1GB, 2); EspacioLibreGB = [math]::Round($_.FreeSpace / 1GB, 2)
-            UsoPorc = if ($_.Size -gt 0) { [math]::Round((($_.Size - $_.FreeSpace) / $_.Size) * 100, 2) } else { 0 }
+            UsoPorc = $usoPorc
         }
     }) } catch { Write-Warning "No se pudieron leer discos logicos: $($_.Exception.Message)"; @() }
     $networkData = try { @(Get-NetAdapter -ErrorAction Stop | Select-Object Name, ifIndex, InterfaceDescription, Status, MacAddress, LinkSpeed) } catch { @() }
@@ -577,7 +743,7 @@ function Get-SystemInventoryData {
         }
         $reliability = try { Get-StorageReliabilityCounter -PhysicalDisk $physicalDisk -ErrorAction Stop } catch { $null }
         [PSCustomObject]@{
-            FriendlyName=$physicalDisk.FriendlyName; MediaType=$physicalDisk.MediaType; SerialNumber=$physicalDisk.SerialNumber
+            FriendlyName=$physicalDisk.FriendlyName; MediaType=$physicalDisk.MediaType; SerialNumber=$physicalDisk.SerialNumber; SizeBytes=$physicalDisk.Size
             HealthStatus=$healthText; OperationalStatus=($physicalDisk.OperationalStatus -join ', ')
             Temperature=$(if ($reliability) { $reliability.Temperature } else { $null })
             Wear=$(if ($reliability) { $reliability.Wear } else { $null })
@@ -589,7 +755,7 @@ function Get-SystemInventoryData {
     }) } catch { Write-Warning "No se pudo leer la salud de discos fisicos: $($_.Exception.Message)"; @() }
 
     # -- Detalles RAM, Usuarios, Puertos --
-    $ramDetails = try { @(Get-CimInstance -ClassName Win32_PhysicalMemory -ErrorAction Stop | Select-Object DeviceLocator, Manufacturer, PartNumber, Capacity, Speed) } catch { @() }
+    $ramDetails = try { @(Get-CimInstance -ClassName Win32_PhysicalMemory -ErrorAction Stop | Select-Object DeviceLocator, Manufacturer, PartNumber, SerialNumber, Capacity, Speed) } catch { @() }
     $localUsers = try { @(Get-LocalUser -ErrorAction Stop | Select-Object Name, Enabled, LastLogon) } catch { @() }
     $adminUsers = try {
         $adminGroup = Get-LocalGroup -SID ([System.Security.Principal.SecurityIdentifier]'S-1-5-32-544') -ErrorAction Stop
@@ -620,8 +786,10 @@ function Get-SystemInventoryData {
         "No disponible"
     }
 
+    $serviceDetails = Get-AegisServiceDetails $csInfo
     # -- Objeto final --
     return [PSCustomObject]@{
+        Service = $serviceDetails
         System = $systemData; Hardware = $hardwareData; Security = $securityData; Disks = $diskData
         Network = $networkData; OSConfig = $osConfigData; Software = $softwareData
         PhysicalDisks = $physicalDiskData
@@ -706,7 +874,7 @@ function Build-FullInventoryHtmlReport {
             transition: all 0.2s ease-out; /* <-- Transicion suave para todo */
         }
         .navbar a:hover {
-            background-color: var(--primary-color);
+            background-color: #1f6391;
             color: #ffffff;
         }
     </style>
@@ -720,6 +888,8 @@ function Build-FullInventoryHtmlReport {
         <a href="#hardware">Hardware</a>
         <a href="#ram">RAM</a>
         <a href="#usuarios">Usuarios</a>
+        <a href="#energia">Energia</a>
+        <a href="#puertos">Puertos</a>
         <a href="#seguridad">Seguridad</a>
         <a href="#discos">Discos</a>
         <a href="#salud-discos">Salud Discos</a>
@@ -728,44 +898,57 @@ function Build-FullInventoryHtmlReport {
         <a href="#software">Software</a>
     </div>
 "@
-    $body += "<h1><i class='fas fa-shield-alt'></i>Aegis Phoenix Suite - Reporte de Inventario</h1>"
-    $body += "<p class='timestamp'>Generado el: $(& $E $InventoryData.ReportDate) para el equipo $(& $E $InventoryData.System.Hostname)</p>"
+    $body += "<div class='header'><h1>Aegis Phoenix Suite - Reporte de Inventario</h1>"
+    $body += "<p class='timestamp'>Generado el: $(& $E $InventoryData.ReportDate) para el equipo $(& $E $InventoryData.System.Hostname)</p></div>"
 
-    # Funcion interna para generar barras de progreso
+    # Funcion interna para generar barras de progreso de forma segura ante valores no numericos
     function Get-ProgressBarHtml($value) {
-        $color = if ($value -gt 90) { 'var(--danger-color)' } elseif ($value -gt 75) { 'var(--warning-color)' } else { 'var(--primary-color)' }
-        return "<div class='progress-container'><div class='progress-bar' style='width: $($value)%; background-color: $($color);'></div></div>"
+        [double]$num = 0
+        if ($null -eq $value -or -not [double]::TryParse(([string]$value).Replace(',', '.'), [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$num)) {
+            return ""
+        }
+        $clamped = [math]::Min(100, [math]::Max(0, $num))
+        $color = if ($clamped -gt 90) { 'var(--danger-color)' } elseif ($clamped -gt 75) { 'var(--warning-color)' } else { 'var(--primary-color)' }
+        $widthText = $clamped.ToString('0.##', [System.Globalization.CultureInfo]::InvariantCulture)
+        return "<div class='progress-container'><div class='progress-bar' style='width: $($widthText)%; background-color: $($color);'></div></div>"
     }
 
     # -- Secciones --
-    $body += "<div class='section' id='sistema'><h2><i class='fas fa-desktop'></i>Sistema Operativo y CPU</h2><div class='grid-container'>"
+    $serviceTable = ConvertTo-AegisServiceTable @(Get-AegisServiceRows $InventoryData)
+    $body += "<section class='section'><h2>Ficha del equipo y diagnóstico</h2>$serviceTable</section>"
+
+    $body += "<div class='section' id='sistema'><h2>Sistema Operativo y CPU</h2><div class='grid-container'>"
     $body += "<div><span class='info-label'>Sistema:</span> $(& $E $InventoryData.System.WindowsVersion)</div>"
     $body += "<div><span class='info-label'>Procesador:</span> $(& $E $InventoryData.System.Procesador)</div>"
     $body += "<div><span class='info-label'>Nucleos:</span> $(& $E $InventoryData.System.Nucleos)</div>"
     $body += "<div><span class='info-label'>Tiempo de Actividad:</span> $(& $E $InventoryData.System.Uptime)</div>"
-    $body += "<div><span class='info-label'>Memoria RAM Instalada:</span> $($InventoryData.System.MemoriaTotalGB) GB $($InventoryData.System.MemoriaEnUsoPorc)% Usado" + (Get-ProgressBarHtml($InventoryData.System.MemoriaEnUsoPorc)) + "</div>"
-	$body += "<div><span class='info-label'>Capacidad Maxima Soportada (segun BIOS):</span> <strong>$($InventoryData.System.MemoriaMaxGB) GB</strong></div>"
+    $ramUsageText = if ($InventoryData.System.MemoriaEnUsoPorc -is [ValueType]) { "$($InventoryData.System.MemoriaEnUsoPorc)% Usado" } else { "$($InventoryData.System.MemoriaEnUsoPorc)" }
+    $body += "<div><span class='info-label'>Memoria RAM Instalada:</span> $(& $E $InventoryData.System.MemoriaTotalGB) GB ($(& $E $ramUsageText))" + (Get-ProgressBarHtml($InventoryData.System.MemoriaEnUsoPorc)) + "</div>"
+	$body += "<div><span class='info-label'>Capacidad Maxima Soportada (segun BIOS):</span> <strong>$(& $E $InventoryData.System.MemoriaMaxGB) GB</strong></div>"
     $body += "</div></div>"
 
-    $body += "<div class='section' id='hardware'><h2><i class='fas fa-microchip'></i>Hardware Detallado</h2><div class='grid-container'>"
-    $body += "<div><span class='info-label'>Placa Base:</span> $(& $E $InventoryData.Hardware.PlacaBase.Manufacturer) $(& $E $InventoryData.Hardware.PlacaBase.Product)</div>"
+    $firstBoard = @($InventoryData.Hardware.PlacaBase) | Select-Object -First 1
+    $boardText = if ($firstBoard) { ("$($firstBoard.Manufacturer) $($firstBoard.Product)").Trim() } else { "No disponible" }
+    $body += "<div class='section' id='hardware'><h2>Hardware Detallado</h2><div class='grid-container'>"
+    $body += "<div><span class='info-label'>Placa Base:</span> $(& $E $boardText)</div>"
     $body += "<div><span class='info-label'>BIOS:</span> $(& $E $InventoryData.Hardware.BIOS)</div>"
-    $body += "<div><span class='info-label'>VRAM dedicada total detectada:</span> <strong>$(& $E $InventoryData.Hardware.VRAMTotalDisplay)</strong></div>"
+    $body += "<div><span class='info-label'>VRAM dedicada (suma de GPU físicas):</span> <strong>$(& $E $InventoryData.Hardware.VRAMTotalDisplay)</strong></div>"
     foreach ($gpu in $InventoryData.Hardware.GPU) {
-        $body += "<div><span class='info-label'>GPU:</span> $(& $E $gpu.Name) ($(& $E $gpu.VRAM_Display) VRAM; fuente: $(& $E $gpu.VRAM_Source))</div>"
+        $gpuLabel = if ($gpu.IsPhysicalAdapter) { 'GPU' } else { 'GPU virtual (excluida de la suma)' }
+        $body += "<div><span class='info-label'>${gpuLabel}:</span> $(& $E $gpu.Name) — VRAM dedicada: $(& $E $gpu.VRAM_Display) · $(& $E $gpu.VRAM_Source)</div>"
         $body += "<div><span class='info-label'>Driver de Video:</span> $(& $E $gpu.DriverVersion)</div>"
     }
     $body += "</div></div>"
 
     # --- MODULOS DE RAM ---
-    $body += "<div class='section' id='ram'><h2><i class='fas fa-memory'></i>Modulos de Memoria RAM</h2><table id='ramTable'><thead><tr><th>Ranura (Slot)</th><th>Fabricante</th><th>No. de Serie</th><th>Capacidad (GB)</th><th>Velocidad (MHz)</th></tr></thead><tbody>"
+    $body += "<div class='section' id='ram'><h2>Modulos de Memoria RAM</h2><table id='ramTable'><thead><tr><th>Ranura (Slot)</th><th>Fabricante</th><th>No. de Parte</th><th>No. de Serie</th><th>Capacidad (GB)</th><th>Velocidad (MHz)</th></tr></thead><tbody>"
         foreach ($ram in $InventoryData.RAMDetails) {
-    $body += "<tr><td>$(& $E $ram.DeviceLocator)</td><td>$(& $E $ram.Manufacturer)</td><td>$(& $E $ram.PartNumber)</td><td>$([math]::Round($ram.Capacity / 1GB, 2))</td><td>$(& $E $ram.Speed)</td></tr>"
+    $body += "<tr><td>$(& $E $ram.DeviceLocator)</td><td>$(& $E $ram.Manufacturer)</td><td>$(& $E $ram.PartNumber)</td><td>$(& $E $ram.SerialNumber)</td><td>$([math]::Round($ram.Capacity / 1GB, 2))</td><td>$(& $E $ram.Speed)</td></tr>"
     }
     $body += "</tbody></table></div>"
 
     # --- CUENTAS DE USUARIO Y ADMINS ---
-    $body += "<div class='section' id='usuarios'><h2><i class='fas fa-users-cog'></i>Cuentas de Usuario y Administradores</h2><div class='grid-container'>"
+    $body += "<div class='section' id='usuarios'><h2>Cuentas de Usuario y Administradores</h2><div class='grid-container'>"
     $body += "<div><h3>Cuentas Locales</h3><div class='search-box'><input type='text' id='userSearch' onkeyup=`"searchTable('userSearch', 'userTable')`" placeholder='Buscar usuario...'></div><table id='userTable'><thead><tr><th>Nombre</th><th>Habilitado</th><th>Ultimo Inicio de Sesion</th></tr></thead><tbody>"
         foreach($user in $InventoryData.LocalUsers){ $body += "<tr><td>$(& $E $user.Name)</td><td>$(& $E $user.Enabled)</td><td>$(& $E $user.LastLogon)</td></tr>" }
     $body += "</tbody></table></div>"
@@ -774,29 +957,37 @@ function Build-FullInventoryHtmlReport {
     $body += "</tbody></table></div></div></div>"
 
     # --- PLAN DE ENERGIA ---
-    $body += "<div class='section' id='energia'><h2><i class='fas fa-bolt'></i>Plan de Energia Activo</h2><p>$(& $E $InventoryData.PowerPlan)</p></div>"
+    $body += "<div class='section' id='energia'><h2>Plan de Energia Activo</h2><p>$(& $E $InventoryData.PowerPlan)</p></div>"
 
     # --- PUERTOS ABIERTOS ---
-    $body += "<div class='section' id='puertos'><h2><i class='fas fa-network-wired'></i>Puertos de Red Abiertos (Escuchando)</h2><div class='search-box'><input type='text' id='portSearch' onkeyup=`"searchTable('portSearch', 'portTable')`" placeholder='Buscar por puerto o proceso...'></div><table id='portTable'><thead><tr><th>Direccion Local</th><th>Puerto</th><th>Proceso</th><th>PID</th><th>Alcance</th></tr></thead><tbody>"
+    $body += "<div class='section' id='puertos'><h2>Puertos de Red Abiertos (Escuchando)</h2><div class='search-box'><input type='text' id='portSearch' onkeyup=`"searchTable('portSearch', 'portTable')`" placeholder='Buscar por puerto o proceso...'></div><table id='portTable'><thead><tr><th>Direccion Local</th><th>Puerto</th><th>Proceso</th><th>PID</th><th>Alcance</th></tr></thead><tbody>"
         foreach ($port in $InventoryData.ListeningPorts) {
     $body += "<tr><td>$(& $E $port.LocalAddress)</td><td>$(& $E $port.LocalPort)</td><td title='$(& $E $port.ProcessPath)'>$(& $E $port.ProcessName)</td><td>$(& $E $port.OwningProcess)</td><td>$(& $E $port.Scope)</td></tr>"
     }
     $body += "</tbody></table></div>"
 
-    $body += "<div class='section' id='seguridad'><h2><i class='fas fa-lock'></i>Estado de Seguridad</h2><div class='grid-container'>"
-    $avNames = if ($InventoryData.Security.Antivirus) { ($InventoryData.Security.Antivirus.displayName -join ', ') } else { 'No Detectado' }
-    $body += "<div><span class='info-label'>Antivirus Registrado:</span> $(& $E $avNames)</div>"
+    $body += "<div class='section' id='seguridad'><h2>Estado de Seguridad</h2>"
+    $body += "<div><h3>Antivirus</h3>"
+    if ($InventoryData.Security.AntivirusNotice) { $body += "<p>$(& $E $InventoryData.Security.AntivirusNotice)</p>" }
+    if ($InventoryData.Security.Antivirus.Count) {
+        $body += "<table><thead><tr><th>Producto</th><th>Estado</th><th>Protección en tiempo real</th><th>Firmas</th><th>Fuente</th></tr></thead><tbody>"
+        foreach ($av in $InventoryData.Security.Antivirus) {
+            $body += "<tr><td>$(& $E $av.DisplayName)</td><td>$(& $E $av.Estado)</td><td>$(& $E $av.TiempoReal)</td><td>$(& $E $av.Firmas)</td><td>$(& $E $av.Fuente)</td></tr>"
+        }
+        $body += "</tbody></table>"
+    }
+    $body += "</div><div class='grid-container'>"
     $firewallStatus = ($InventoryData.Security.Firewall | ForEach-Object { "$($_.Name): $(if($_.Enabled){'Activado'}else{'Desactivado'})" }) -join ' | '
     $body += "<div><span class='info-label'>Firewall:</span> $(& $E $firewallStatus)</div>"
     $body += "<div><span class='info-label'>Cifrado de Disco (BitLocker):</span> $(& $E $InventoryData.Security.BitLocker)</div>"
     $body += "</div></div>"
 
-    $body += "<div class='section' id='discos'><h2><i class='fas fa-hdd'></i>Discos</h2><div class='search-box'><input type='text' id='disksSearch' onkeyup=`"searchTable('disksSearch', 'disksTable')`" placeholder='Buscar en discos...'></div><table id='disksTable'><thead><tr><th>Dispositivo</th><th>Tipo</th><th>Tamano (GB)</th><th>Libre (GB)</th><th>Uso</th></tr></thead><tbody>"
+    $body += "<div class='section' id='discos'><h2>Discos</h2><div class='search-box'><input type='text' id='disksSearch' onkeyup=`"searchTable('disksSearch', 'disksTable')`" placeholder='Buscar en discos...'></div><table id='disksTable'><thead><tr><th>Dispositivo</th><th>Tipo</th><th>Tamano (GB)</th><th>Libre (GB)</th><th>Uso</th></tr></thead><tbody>"
         foreach ($disk in $InventoryData.Disks) { $body += "<tr><td>$(& $E $disk.Dispositivo) ($(& $E $disk.Nombre))</td><td>$(& $E $disk.Tipo)</td><td>$($disk.TamanoTotalGB)</td><td>$($disk.EspacioLibreGB)</td><td>$($disk.UsoPorc)%" + (Get-ProgressBarHtml($disk.UsoPorc)) + "</td></tr>" }
     $body += "</tbody></table></div>"
 	
 	# ---salud de discos fisicos ---
-    $body += "<div class='section' id='salud-discos'><h2><i class='fas fa-heartbeat'></i>Salud de almacenamiento</h2><div class='search-box'><input type='text' id='smartSearch' onkeyup=`"searchTable('smartSearch', 'smartTable')`" placeholder='Buscar por nombre o estado...'></div><table id='smartTable'><thead><tr><th>Nombre</th><th>Tipo</th><th>No. de Serie</th><th>Estado</th><th>Temperatura</th><th>Desgaste</th><th>Horas</th><th>Fuente</th></tr></thead><tbody>"
+    $body += "<div class='section' id='salud-discos'><h2>Salud de almacenamiento</h2><div class='search-box'><input type='text' id='smartSearch' onkeyup=`"searchTable('smartSearch', 'smartTable')`" placeholder='Buscar por nombre o estado...'></div><table id='smartTable'><thead><tr><th>Nombre</th><th>Tipo</th><th>No. de Serie</th><th>Estado</th><th>Temperatura</th><th>Desgaste</th><th>Horas</th><th>Fuente</th></tr></thead><tbody>"
     foreach ($pdisk in $InventoryData.PhysicalDisks) {
         $healthColor = switch ($pdisk.HealthStatus) {
             'Saludable'   { 'var(--success-color)' }
@@ -811,7 +1002,7 @@ function Build-FullInventoryHtmlReport {
     }
     $body += "</tbody></table></div>"
     
-    $body += "<div class='section' id='procesos'><h2><i class='fas fa-chart-line'></i>Procesos de Mayor Consumo</h2><div class='grid-container'>"
+    $body += "<div class='section' id='procesos'><h2>Procesos de Mayor Consumo</h2><div class='grid-container'>"
     $body += "<div><h3>Top 5 por CPU</h3><table><thead><tr><th>Nombre</th><th>CPU</th></tr></thead><tbody>"
     foreach($p in $InventoryData.OSConfig.TopCPU){ $body += "<tr><td>$(& $E $p.Name)</td><td>$(& $E $p.CPU)</td></tr>" }
     $body += "</tbody></table></div>"
@@ -819,7 +1010,7 @@ function Build-FullInventoryHtmlReport {
     foreach($p in $InventoryData.OSConfig.TopMemory){ $body += "<tr><td>$(& $E $p.Name)</td><td>$(& $E $p.Memoria_MB)</td></tr>" }
     $body += "</tbody></table></div></div></div>"
     
-    $body += "<div class='section' id='updates'><h2><i class='fas fa-history'></i>Ultimas Actualizaciones Instaladas</h2><table><thead><tr><th>ID</th><th>Descripcion</th><th>Fecha</th></tr></thead><tbody>"
+    $body += "<div class='section' id='updates'><h2>Ultimas Actualizaciones Instaladas</h2><table><thead><tr><th>ID</th><th>Descripcion</th><th>Fecha</th></tr></thead><tbody>"
     foreach ($hotfix in $InventoryData.OSConfig.Hotfixes) {
         $installedOn = if ($hotfix.InstalledOn) { try { $hotfix.InstalledOn.ToString('yyyy-MM-dd') } catch { [string]$hotfix.InstalledOn } } else { 'No disponible' }
         $body += "<tr><td>$(& $E $hotfix.HotFixID)</td><td>$(& $E $hotfix.Description)</td><td>$(& $E $installedOn)</td></tr>"
@@ -827,8 +1018,8 @@ function Build-FullInventoryHtmlReport {
     $body += "</tbody></table></div>"
 
     # --- Instalacion al HTML ---
-    $body += "<div class='section' id='software'><h2><i class='fas fa-box-open'></i>Software Instalado ($($InventoryData.Software.Count))</h2>"
-    $body += "<div class='search-box'><input type='text' id='softwareSearch' onkeyup='searchSoftware()' placeholder='Buscar software por nombre...'></div>"
+    $body += "<div class='section' id='software'><h2>Software Instalado ($($InventoryData.Software.Count))</h2>"
+    $body += "<div class='search-box'><input type='text' id='softwareSearch' onkeyup='searchSoftware()' placeholder='Buscar software por nombre, version o editor...'></div>"
     $body += "<table id='softwareTable'><thead><tr><th>Nombre</th><th>Version</th><th>Editor</th><th>Fecha de Instalacion</th></tr></thead><tbody>"
     foreach ($app in $InventoryData.Software) {
         $body += "<tr><td>$(& $E $app.DisplayName)</td><td>$(& $E $app.DisplayVersion)</td><td>$(& $E $app.Publisher)</td><td>$(& $E $app.InstallDate)</td></tr>"
@@ -837,13 +1028,21 @@ function Build-FullInventoryHtmlReport {
     
     $body += @"
         <script>
-            function searchSoftware() {
-                const filter = document.getElementById('softwareSearch').value.toUpperCase();
-                const rows = document.getElementById('softwareTable').getElementsByTagName('tbody')[0].rows;
+            function searchTable(inputId, tableId) {
+                const input = document.getElementById(inputId);
+                const table = document.getElementById(tableId);
+                if (!input || !table) return;
+                const filter = input.value.toUpperCase();
+                const tbody = table.getElementsByTagName('tbody')[0];
+                if (!tbody) return;
+                const rows = tbody.rows;
                 for (let i = 0; i < rows.length; i++) {
-                    const name = rows[i].cells[0].textContent.toUpperCase();
-                    if (name.indexOf(filter) > -1) { rows[i].style.display = ""; } else { rows[i].style.display = "none"; }
+                    const text = rows[i].textContent.toUpperCase();
+                    rows[i].style.display = text.indexOf(filter) > -1 ? "" : "none";
                 }
+            }
+            function searchSoftware() {
+                searchTable('softwareSearch', 'softwareTable');
             }
         </script>
         <div class="footer"><p>Aegis Phoenix Suite by SOFTMAXTER</p></div>
@@ -856,25 +1055,20 @@ function Build-FullInventoryHtmlReport {
 
 function Show-InventoryMenu {
     Clear-Host
-    Write-Host "--- Generador de Reportes de Inventario Profesional ---" -ForegroundColor Cyan
-    Write-Host "Este modulo recopila una gran cantidad de datos y los exporta en varios formatos."
-    Write-Host ""
-    Write-Host "   [1] Archivo de Texto (.txt) - Completo y detallado."
-    Write-Host "   [2] Pagina Web (.html)      - Reporte profesional e interactivo."
-    Write-Host "   [3] Hojas de Calculo (.csv) - Multiples archivos para analisis de datos."
-    Write-Host ""
-    Write-Host "   [V] Volver al menu anterior" -ForegroundColor Red
-    Write-Host ""
+    Write-AegisMenuHeading -Title 'Inventario del equipo' -Parent 'Diagnóstico e informes'
+    $invItems = @(
+        @{ Type='Header'; Text='  Formato del reporte'; Color='Cyan' }
+        @{ Value='2'; Label='Página web (HTML)'; Hint='Reporte con tablas y búsqueda' }
+        @{ Value='1'; Label='Texto (TXT)'; Hint='Informe detallado para leer o imprimir' }
+        @{ Value='3'; Label='Hojas de cálculo (CSV)'; Hint='Tablas separadas para analizar los datos' }
+        @{ Type='Header'; Text='  Servicio técnico'; Color='Cyan' }
+        @{ Value='CLIENT'; Label='Resumen para el cliente (HTML)'; Hint='Crea un resumen imprimible y permite elegir los datos que se comparten.' }
+        @{ Value='BEFORE'; Label='Guardar captura antes del servicio'; Hint='Guarda el inventario actual para compararlo al terminar el servicio.' }
+        @{ Value='AFTER'; Label='Comparar después del servicio'; Hint='Compara el inventario actual con una captura guardada.' }
+    )
+    $formatChoice = [string](Show-AegisConsoleMenu -Items $invItems -AllowBack -Panel)
 
-    $formatChoice = Read-Host "Elige una opcion"
-
-    if ($formatChoice.ToUpper() -eq 'V') {
-        return
-    }
-	
-    if ($formatChoice -notin @('1','2','3')) {
-        Write-Warning "Opcion no valida."
-        Start-Sleep -Seconds 1
+    if ($formatChoice -eq 'BACK' -or $formatChoice -notin @('1','2','3','CLIENT','BEFORE','AFTER')) {
         return
     }
 
@@ -884,12 +1078,77 @@ function Show-InventoryMenu {
     $reportDir = Join-Path -Path $parentDir -ChildPath "Reportes"
     if (-not (Test-Path $reportDir)) { New-Item -Path $reportDir -ItemType Directory -Force | Out-Null }
     
+    $reveal = @()
+    if ($formatChoice -eq 'CLIENT') {
+        Clear-Host
+        Write-AegisMenuHeading -Title 'Privacidad del resumen para el cliente' -Parent @('Diagnóstico e informes', 'Inventario del equipo')
+        $policy = Show-AegisConsoleMenu -Items @(
+            @{ Value='PRIVATE'; Label='Ocultar usuarios, MAC y números de serie'; Hint='Excluye los tres tipos de identificadores del resumen para el cliente.' }
+            @{ Value='CUSTOM'; Label='Elegir qué datos incluir'; Hint='Decide por separado qué identificadores aparecerán en el resumen.' }
+        ) -AllowBack -Panel
+        if ($policy -eq 'BACK') { return }
+        if ($policy -eq 'CUSTOM') {
+            foreach ($field in @('Usuarios','MAC','Serie')) {
+                Clear-Host
+                Write-AegisMenuHeading -Title 'Datos del resumen para el cliente' -Parent @('Diagnóstico e informes', 'Inventario del equipo')
+                $answer = Show-AegisConsoleMenu -Items @(
+                    @{ Value='HIDE'; Label="Ocultar: $field"; Hint="Omite este dato del informe para el cliente." }
+                    @{ Value='SHOW'; Label="Incluir: $field"; Hint="Muestra este dato en el informe para el cliente." }
+                ) -AllowBack -Panel
+                if ($answer -eq 'BACK') { return }
+                if ($answer -eq 'SHOW') { $reveal += $field }
+            }
+        }
+    }
+    $snapshotDir = Join-Path $reportDir 'Capturas'
+    if ($formatChoice -eq 'AFTER') {
+        $files = @(Get-ChildItem -LiteralPath $snapshotDir -Filter '*.json' -File -ErrorAction SilentlyContinue | Sort-Object Name -Descending)
+        if (-not $files.Count) {
+            Write-Warning 'Primero guarda una captura antes del servicio.'
+            Read-Host 'Presiona Enter para continuar' | Out-Null
+            return
+        }
+        $options = @(foreach ($file in $files) { @{Value=$file.FullName;Label=$file.BaseName; Hint=('Última modificación: {0:dd/MM/yyyy HH:mm}' -f $file.LastWriteTime)} })
+        Clear-Host
+        Write-AegisMenuHeading -Title 'Elegir la captura inicial' -Parent @('Diagnóstico e informes', 'Inventario del equipo')
+        $selected = Show-AegisConsoleMenu -Items $options -Panel -AllowBack
+        if ($selected -eq 'BACK') { return }
+    }
+
     $inventoryData = Get-SystemInventoryData
     
     $title = "Reporte de Inventario - Aegis Phoenix Suite - $($inventoryData.ReportDate)"
-    $reportBaseName = "Reporte_Inventario_$($inventoryData.System.Hostname)_$(Get-Date -Format 'yyyy-MM-dd_HH-mm')"
+    $reportBaseName = "Reporte_Inventario_$($inventoryData.System.Hostname)_$(Get-Date -Format 'yyyy-MM-dd_HH-mm-ss-fff')"
 
     switch ($formatChoice) {
+        'CLIENT' {
+            $reportPath = Join-Path $reportDir ("Resumen_cliente_" + (Get-Date -Format 'yyyyMMdd_HHmmss_fff') + '.html')
+            New-AegisClientPage $inventoryData $reveal | Set-Content -LiteralPath $reportPath -Encoding UTF8
+        }
+        'BEFORE' {
+            try {
+                $snapshot = New-AegisServiceSnapshot $inventoryData
+                $path = Join-Path $snapshotDir "$reportBaseName.json"
+                Write-AegisJsonAtomic -InputObject $snapshot -Path $path
+                Write-Host "Captura inicial guardada en $path" -ForegroundColor Green
+            } catch { Write-Warning $_.Exception.Message }
+            Read-Host 'Presiona Enter para continuar' | Out-Null
+            return
+        }
+        'AFTER' {
+            try {
+                $before = Get-Content -LiteralPath $selected -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+                $after = New-AegisServiceSnapshot $inventoryData
+                $rows = @(Compare-AegisServiceSnapshot $before $after)
+                $reportPath = Join-Path $reportDir "${reportBaseName}_Comparacion.html"
+                New-AegisServicePage 'Comparación del servicio' "Antes: $($before.Fecha) · Después: $($after.Fecha)" $rows |
+                    Set-Content -LiteralPath $reportPath -Encoding UTF8 -ErrorAction Stop
+            } catch {
+                Write-Warning $_.Exception.Message
+                Read-Host 'Presiona Enter para continuar' | Out-Null
+                return
+            }
+        }
        '1' { # TXT
             $reportPath = Join-Path -Path $reportDir -ChildPath "$($reportBaseName).txt"
             $reportContent = @()
@@ -897,6 +1156,9 @@ function Show-InventoryMenu {
             $reportContent += "Reporte de Inventario - Aegis Phoenix Suite - $($inventoryData.ReportDate)"
             $reportContent += "================================================="
             
+            $reportContent += "=== FICHA DEL EQUIPO Y DIAGNÓSTICO ==="
+            foreach ($row in (Get-AegisServiceRows $inventoryData)) { $reportContent += "$($row.Grupo) | $($row.Concepto): $($row.Detalle)" }
+
             # --- SECCION: SISTEMA Y CPU ---
             $reportContent += ""
             $reportContent += "=== SISTEMA OPERATIVO Y CPU ==="
@@ -914,11 +1176,14 @@ function Show-InventoryMenu {
             $reportContent += ""
             $reportContent += "=== HARDWARE DETALLADO ==="
             $reportContent += ""
-            $reportContent += "Placa Base       : $($inventoryData.Hardware.PlacaBase.Manufacturer) $($inventoryData.Hardware.PlacaBase.Product)"
+            $firstBoardTxt = @($inventoryData.Hardware.PlacaBase) | Select-Object -First 1
+            $boardTxt = if ($firstBoardTxt) { ("$($firstBoardTxt.Manufacturer) $($firstBoardTxt.Product)").Trim() } else { "No disponible" }
+            $reportContent += "Placa Base       : $boardTxt"
             $reportContent += "BIOS             : $($inventoryData.Hardware.BIOS)"
-            $reportContent += "VRAM total       : $($inventoryData.Hardware.VRAMTotalDisplay)"
+            $reportContent += "VRAM dedicada (suma de GPU físicas): $($inventoryData.Hardware.VRAMTotalDisplay)"
             foreach ($gpu in $inventoryData.Hardware.GPU) {
-                $reportContent += "GPU              : $($gpu.Name) ($($gpu.VRAM_Display) VRAM; fuente: $($gpu.VRAM_Source))"
+                $gpuLabel = if ($gpu.IsPhysicalAdapter) { 'GPU' } else { 'GPU virtual (excluida de la suma)' }
+                $reportContent += "${gpuLabel}: $($gpu.Name) — VRAM dedicada: $($gpu.VRAM_Display) · $($gpu.VRAM_Source)"
                 $reportContent += "Driver de Video  : $($gpu.DriverVersion)"
             }
 
@@ -928,7 +1193,8 @@ function Show-InventoryMenu {
             [PSCustomObject]@{
                 Ranura = $_.DeviceLocator
                 Fabricante = $_.Manufacturer
-                'No. de Serie' = $_.PartNumber
+                'No. de Parte' = $_.PartNumber
+                'No. de Serie' = $_.SerialNumber
                 'Capacidad (GB)' = [math]::Round($_.Capacity / 1GB, 2)
                 'Velocidad (MHz)' = $_.Speed
                 }
@@ -956,7 +1222,12 @@ function Show-InventoryMenu {
             $reportContent += ""
             $reportContent += "=== ESTADO DE SEGURIDAD ==="
             $reportContent += ""
-            $reportContent += "Antivirus : $(if ($inventoryData.Security.Antivirus) { ($inventoryData.Security.Antivirus.displayName -join ', ') } else { 'No Detectado' })"
+            $reportContent += "Antivirus"
+            if ($inventoryData.Security.AntivirusNotice) { $reportContent += $inventoryData.Security.AntivirusNotice }
+            foreach ($av in $inventoryData.Security.Antivirus) {
+                $reportContent += "  $($av.DisplayName) — $($av.Estado)"
+                $reportContent += "    Protección en tiempo real: $($av.TiempoReal) | Firmas: $($av.Firmas) | Fuente: $($av.Fuente)"
+            }
             $reportContent += "Firewall  : $(($inventoryData.Security.Firewall | ForEach-Object { "$($_.Name): $(if($_.Enabled){'Activado'}else{'Desactivado'})" }) -join ' | ')"
             $reportContent += "BitLocker : $($inventoryData.Security.BitLocker)"
 
@@ -998,16 +1269,41 @@ function Show-InventoryMenu {
                 $reportContent += "Editor    : $($app.Publisher)"
                 $reportContent += "Instalado : $($app.InstallDate)"
             }
-            $reportContent | Out-File -FilePath $reportPath -Encoding UTF8            
+            $reportContent | Out-File -LiteralPath $reportPath -Encoding UTF8            
         }
         '2' { # HTML
             $reportPath = Join-Path -Path $reportDir -ChildPath "$($reportBaseName).html"
             $htmlContent = Build-FullInventoryHtmlReport -InventoryData $inventoryData
-            Set-Content -Path $reportPath -Value $htmlContent -Encoding UTF8
+            Set-Content -LiteralPath $reportPath -Value $htmlContent -Encoding UTF8
         }
         '3' { # CSV
             Write-Host "Generando multiples archivos CSV..." -ForegroundColor Yellow
             $utf8Bom = [byte[]](0xEF, 0xBB, 0xBF)
+
+            $csvEncoding = New-Object System.Text.UTF8Encoding($true)
+            $serviceCsv = @((Get-AegisServiceRows $inventoryData) | ConvertTo-Csv -NoTypeInformation)
+            [IO.File]::WriteAllLines((Join-Path $reportDir "${reportBaseName}_Ficha.csv"), [string[]]$serviceCsv, $csvEncoding)
+            $gpuCsv = @(foreach ($gpu in $inventoryData.Hardware.GPU) {
+                [PSCustomObject]@{ GPU=$gpu.Name; Instancia=$gpu.PNPDeviceID; GPUFisica=$gpu.IsPhysicalAdapter
+                    VRAMDedicadaBytes=$gpu.VRAM_Bytes; VRAMDedicada=$gpu.VRAM_Display; Fuente=$gpu.VRAM_Source
+                    SumaGPUFisicas=$inventoryData.Hardware.VRAMTotalDisplay }
+            })
+            if (-not $gpuCsv.Count) {
+                $serviceCsv = @((Get-AegisServiceRows $inventoryData) | ConvertTo-Csv -NoTypeInformation)
+            [IO.File]::WriteAllLines((Join-Path $reportDir "${reportBaseName}_Ficha.csv"), [string[]]$serviceCsv, $csvEncoding)
+            $gpuCsv = @([PSCustomObject]@{ GPU='Sin datos'; Instancia=''; GPUFisica=$null; VRAMDedicadaBytes=$null
+                    VRAMDedicada='No disponible'; Fuente=''; SumaGPUFisicas=$inventoryData.Hardware.VRAMTotalDisplay })
+            }
+            $avCsv = @($inventoryData.Security.Antivirus)
+            if (-not $avCsv.Count) {
+                $avCsv = @([PSCustomObject]@{ DisplayName=''; Estado='Sin verificar'; TiempoReal=''; Firmas=''; Fuente='' })
+            }
+            $gpuLines = @($gpuCsv | ConvertTo-Csv -NoTypeInformation)
+            $avLines = @($avCsv | Select-Object @{N='Producto';E={$_.DisplayName}}, Estado, TiempoReal, Firmas, Fuente, @{
+                N='Observación';E={$inventoryData.Security.AntivirusNotice}
+            } | ConvertTo-Csv -NoTypeInformation)
+            [IO.File]::WriteAllLines((Join-Path $reportDir "${reportBaseName}_GPU.csv"), [string[]]$gpuLines, $csvEncoding)
+            [IO.File]::WriteAllLines((Join-Path $reportDir "${reportBaseName}_Antivirus.csv"), [string[]]$avLines, $csvEncoding)
 
             # Exportar Software
             $csvContent = $inventoryData.Software |
@@ -1032,9 +1328,16 @@ function Show-InventoryMenu {
             $allBytes = $utf8Bom + $bytes
             [System.IO.File]::WriteAllBytes((Join-Path $reportDir "$($reportBaseName)_Discos.csv"), $allBytes)
 
-            # Exportar Hotfixes
+            # Exportar Hotfixes (tolerante a InstalledOn nulo o texto)
             $csvContent = $inventoryData.OSConfig.Hotfixes |
-                Select-Object Description, HotFixID, InstalledBy, @{N='InstalledOn'; E={$_.InstalledOn.ToString('yyyy-MM-dd')}} |
+                Select-Object Description, HotFixID, InstalledBy, @{
+                    N='InstalledOn'
+                    E={
+                        if ($_.InstalledOn) {
+                            try { $_.InstalledOn.ToString('yyyy-MM-dd') } catch { [string]$_.InstalledOn }
+                        } else { '' }
+                    }
+                } |
                 ConvertTo-Csv -NoTypeInformation | Out-String
             $bytes = [System.Text.Encoding]::UTF8.GetBytes($csvContent)
             $allBytes = $utf8Bom + $bytes
@@ -1045,9 +1348,9 @@ function Show-InventoryMenu {
 
     Write-Host "`n[OK] Reporte(s) generado(s) exitosamente en: '$reportPath'" -ForegroundColor Green
     if ($formatChoice -ne '3') { 
-        Start-Process $reportPath
+        Start-Process -FilePath $reportPath
     } else {
-        Start-Process $reportDir
+        Start-Process -FilePath 'explorer.exe' -ArgumentList "`"$reportDir`""
     }
     Read-Host "`nPresiona Enter para volver..."
 }

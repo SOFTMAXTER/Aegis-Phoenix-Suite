@@ -1,4 +1,4 @@
-# =================================================================
+﻿# =================================================================
 #  Modulo-TareasProgramadas
 #
 #  CONTENIDO   : Show-ScheduledTasks
@@ -50,7 +50,7 @@ function Get-AegisScheduledTaskActionInfo {
     $execute = [Environment]::ExpandEnvironmentVariables([string]$action[0].Execute).Trim('"')
     $resolvedPath = $execute
     if (-not (Test-Path -LiteralPath $resolvedPath -PathType Leaf)) {
-        $command = Get-Command $execute -ErrorAction SilentlyContinue | Select-Object -First 1
+        $command = Get-Command -Name $execute -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($command -and $command.Source) { $resolvedPath = $command.Source }
     }
     $publisher = 'No verificable'
@@ -80,7 +80,7 @@ function Show-ScheduledTasks {
     # --- 1. CONFIGURACION DEL FORMULARIO ---
     $form = New-Object System.Windows.Forms.Form
     $form.Text = "Aegis Phoenix - Tareas fuera del arbol Microsoft"
-    $form.Size = New-Object System.Drawing.Size(980, 700)
+    $form.Size = New-Object System.Drawing.Size(980, 725)
     $form.StartPosition = "CenterScreen"
     $form.FormBorderStyle = "FixedDialog"
     $form.MaximizeBox = $false
@@ -260,50 +260,64 @@ function Show-ScheduledTasks {
     $btnDelete.Font = New-Object System.Drawing.Font("Segoe UI", 10, [System.Drawing.FontStyle]::Bold)
     $form.Controls.Add($btnDelete)
 
+    $lblStatus = New-Object System.Windows.Forms.Label
+    $lblStatus.Text = "Listo."
+    $lblStatus.Location = New-Object System.Drawing.Point(20, 636)
+    $lblStatus.AutoSize = $true
+    $lblStatus.ForeColor = [System.Drawing.Color]::Yellow
+    $form.Controls.Add($lblStatus)
+
+    $progressBar = New-Object System.Windows.Forms.ProgressBar
+    $progressBar.Location = New-Object System.Drawing.Point(20, 658)
+    $progressBar.Size = New-Object System.Drawing.Size(920, 12)
+    $progressBar.Style = "Continuous"
+    $progressBar.Visible = $false
+    $form.Controls.Add($progressBar)
+
     # --- VARIABLES Y CACHE ---
     $taskCache = @{}
     $taskActionCache = @{}
+    $cachedTaskList = [System.Collections.Generic.List[object]]::new()
 
-    # --- LOGICA DE CARGA ---
-    $LoadGrid = {
+    $SetBusy = {
+        param([bool]$Busy)
+        $enabled = -not $Busy
+        $btnRefresh.Enabled   = $enabled
+        $txtSearch.Enabled    = $enabled
+        $btnSelectAll.Enabled = $enabled
+        $btnRestore.Enabled   = $enabled
+        $btnEnable.Enabled    = $enabled
+        $btnDisable.Enabled   = $enabled
+        $btnDelete.Enabled    = $enabled
+        $form.Cursor = if ($Busy) { [System.Windows.Forms.Cursors]::WaitCursor } else { [System.Windows.Forms.Cursors]::Default }
+    }
+
+    # --- LOGICA DE RENDERIZADO EN MEMORIA (RAPIDA) ---
+    $RenderGrid = {
         $grid.SuspendLayout()
         $grid.Rows.Clear()
-        $taskCache.Clear()
-        $taskActionCache.Clear()
-        $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
-        
-        # Filtro Inteligente
-        # Nunca incluir tareas bajo el arbol reservado de Microsoft, aunque el
-        # campo Author este vacio o haya sido localizado/modificado.
-        try {
-            $allTasks = Get-ScheduledTask -ErrorAction Stop | Where-Object { $_.TaskPath -notlike '\Microsoft\*' }
-        } catch {
-            $grid.ResumeLayout()
-            $form.Cursor = [System.Windows.Forms.Cursors]::Default
-            [System.Windows.Forms.MessageBox]::Show("No se pudieron consultar las tareas: $($_.Exception.Message)", "Error", 0, 16) | Out-Null
-            return
-        }
 
-        # Filtro de Busqueda
         $searchText = $txtSearch.Text.Trim()
-        if (-not [string]::IsNullOrWhiteSpace($searchText)) {
-            $allTasks = $allTasks | Where-Object {
-                $_.TaskName.IndexOf($searchText, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
-            }
+        $tasksToShow = if ([string]::IsNullOrWhiteSpace($searchText)) {
+            $cachedTaskList
+        } else {
+            @($cachedTaskList | Where-Object {
+                $_.TaskName.IndexOf($searchText, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+                ([string]$_.Author).IndexOf($searchText, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+                ([string]$_.TaskPath).IndexOf($searchText, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
+            })
         }
 
-        foreach ($task in $allTasks) {
+        foreach ($task in $tasksToShow) {
             $taskId = "$($task.TaskPath)|$($task.TaskName)"
-            $actionInfo = Get-AegisScheduledTaskActionInfo -Task $task
-            $taskCache[$taskId] = $task
-            $taskActionCache[$taskId] = $actionInfo
+            $actionInfo = $taskActionCache[$taskId]
 
             $rowId = $grid.Rows.Add()
             $row = $grid.Rows[$rowId]
-            
+
             $row.Cells["Name"].Value = $task.TaskName
-            $row.Cells["Name"].Tag = $taskId 
-            
+            $row.Cells["Name"].Tag = $taskId
+
             $row.Cells["Author"].Value = $task.Author
             $row.Cells["Publisher"].Value = "$($actionInfo.Publisher) [$($actionInfo.SignatureStatus)]"
             $row.Cells["Path"].Value = $task.TaskPath
@@ -320,17 +334,71 @@ function Show-ScheduledTasks {
                 }
             }
         }
-        
+
         $grid.ResumeLayout()
         $grid.ClearSelection()
-        $form.Cursor = [System.Windows.Forms.Cursors]::Default
         $txtDetails.Text = ""
+    }
+
+    # --- LOGICA DE CARGA REAL (SOLO AL ABRIR / REFRESCAR / MODIFICAR) ---
+    $LoadGrid = {
+        $taskCache.Clear()
+        $taskActionCache.Clear()
+        $cachedTaskList.Clear()
+        & $SetBusy -Busy $true
+        $lblStatus.Text = "Consultando tareas programadas de terceros..."
+        $lblStatus.ForeColor = [System.Drawing.Color]::Yellow
+        $progressBar.Style = "Marquee"
+        $progressBar.MarqueeAnimationSpeed = 30
+        $progressBar.Visible = $true
+        $form.Refresh()
+        [System.Windows.Forms.Application]::DoEvents()
+
+        try {
+            $allTasks = @(Get-ScheduledTask -ErrorAction Stop | Where-Object { $_.TaskPath -notlike '\Microsoft\*' })
+            $progressBar.Style = "Continuous"
+            $progressBar.Value = 0
+            $progressBar.Maximum = [Math]::Max(1, $allTasks.Count)
+            $tIdx = 0
+            $swUi = [Diagnostics.Stopwatch]::StartNew()
+            $lastUiMs = -1000L
+            foreach ($task in $allTasks) {
+                $taskId = "$($task.TaskPath)|$($task.TaskName)"
+                $taskCache[$taskId] = $task
+                $taskActionCache[$taskId] = Get-AegisScheduledTaskActionInfo -Task $task
+                $cachedTaskList.Add($task)
+                $tIdx++
+                $progressBar.Value = [Math]::Min($tIdx, $progressBar.Maximum)
+                if (($swUi.ElapsedMilliseconds - $lastUiMs) -ge 100 -or $tIdx -eq $allTasks.Count) {
+                    $lastUiMs = $swUi.ElapsedMilliseconds
+                    $lblStatus.Text = "Analizando tareas y firmas ($tIdx/$($allTasks.Count))..."
+                    $form.Refresh()
+                    [System.Windows.Forms.Application]::DoEvents()
+                }
+            }
+        } catch {
+            $progressBar.Visible = $false
+            $progressBar.Style = "Continuous"
+            $progressBar.Value = 0
+            & $SetBusy -Busy $false
+            [System.Windows.Forms.MessageBox]::Show("No se pudieron consultar las tareas: $($_.Exception.Message)", "Error", 0, 16) | Out-Null
+            return
+        } finally {
+            $progressBar.Visible = $false
+            $progressBar.Style = "Continuous"
+            $progressBar.Value = 0
+            & $SetBusy -Busy $false
+        }
+
+        & $RenderGrid
+        $lblStatus.Text = "Tareas de terceros listadas: $($cachedTaskList.Count)"
+        $lblStatus.ForeColor = [System.Drawing.Color]::LightGreen
     }
 
     # --- EVENTOS ---
     $form.Add_Shown({ & $LoadGrid })
     $btnRefresh.Add_Click({ & $LoadGrid })
-    $txtSearch.Add_KeyUp({ & $LoadGrid })
+    $txtSearch.Add_KeyUp({ & $RenderGrid })
 
     $grid.Add_SelectionChanged({
         if ($grid.SelectedRows.Count -gt 0) {
@@ -358,6 +426,7 @@ function Show-ScheduledTasks {
     $Apply = {
         param($Mode) # 'Enable', 'Disable', 'Delete'
         
+        $grid.EndEdit()
         $targets = @()
         foreach ($row in $grid.Rows) {
             if ($row.Cells["Check"].Value -eq $true) {
@@ -387,12 +456,17 @@ function Show-ScheduledTasks {
 
         if ([System.Windows.Forms.MessageBox]::Show($msg, "Confirmar Accion", 4, $icon) -ne 'Yes') { return }
 
-        $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+        & $SetBusy -Busy $true
+        $progressBar.Style = "Continuous"
+        $progressBar.Value = 0
+        $progressBar.Maximum = [Math]::Max(1, $targets.Count)
+        $progressBar.Visible = $true
+        $doneCount = 0
         $successCount = 0
         $errorCount = 0
         $taskBackupDir = $null
         $journalResults = [System.Collections.Generic.List[object]]::new()
-        $journal = New-AegisOperationJournal -Module 'Software' -Action "ScheduledTask.$Mode" -Targets @($targets | ForEach-Object {
+        $journal = New-AegisOperationJournal -Module 'TareasProgramadas' -Action "ScheduledTask.$Mode" -Targets @($targets | ForEach-Object {
             [ordered]@{ TaskName=$_.TaskName; TaskPath=$_.TaskPath; OriginalState=[string]$_.State }
         })
 
@@ -402,6 +476,10 @@ function Show-ScheduledTasks {
                 New-Item -Path $taskBackupDir -ItemType Directory -Force -ErrorAction Stop | Out-Null
             }
             foreach ($t in $targets) {
+                $lblStatus.Text = "Procesando ($($doneCount + 1)/$($targets.Count)): $($t.TaskName)..."
+                $lblStatus.ForeColor = [System.Drawing.Color]::Cyan
+                $form.Refresh()
+                [System.Windows.Forms.Application]::DoEvents()
                 try {
                     if ($Mode -eq 'Enable') {
                         Enable-ScheduledTask -TaskName $t.TaskName -TaskPath $t.TaskPath -ErrorAction Stop
@@ -442,13 +520,20 @@ function Show-ScheduledTasks {
                     $errorCount++
                     $journalResults.Add([ordered]@{ TaskName=$t.TaskName; TaskPath=$t.TaskPath; Status='Failed'; Error=$_.Exception.Message })
                     Write-Log -LogLevel ERROR -Message "Error con tarea $($t.TaskName): $($_.Exception.Message)"
+                } finally {
+                    $doneCount++
+                    $progressBar.Value = [Math]::Min($doneCount, $progressBar.Maximum)
+                    $form.Refresh()
+                    [System.Windows.Forms.Application]::DoEvents()
                 }
             }
         } catch {
             $errorCount++
             Write-Log -LogLevel ERROR -Message "TASKS GUI: Fallo preparando la operacion: $($_.Exception.Message)"
         } finally {
-            $form.Cursor = [System.Windows.Forms.Cursors]::Default
+            $progressBar.Visible = $false
+            $progressBar.Value = 0
+            & $SetBusy -Busy $false
         }
 
         $journalStatus = if ($errorCount -eq 0) { 'Completed' } elseif ($successCount -gt 0) { 'Partial' } else { 'Failed' }
@@ -456,12 +541,12 @@ function Show-ScheduledTasks {
 
         & $LoadGrid
         $backupText = if ($taskBackupDir) { "`nRespaldos: $taskBackupDir" } else { "" }
-        [System.Windows.Forms.MessageBox]::Show("Resultado: $successCount correctas, $errorCount errores.$backupText", "Tareas", 0, $(if ($errorCount -eq 0) { 64 } else { 48 }))
+        [System.Windows.Forms.MessageBox]::Show("Resultado: $successCount correctas, $errorCount errores.$backupText", "Tareas", 0, $(if ($errorCount -eq 0) { 64 } else { 48 })) | Out-Null
     }
 
     $btnRestore.Add_Click({
         $journal = $null
-        $manifestPaths = Select-PathDialog -DialogType 'File' -Title 'Selecciona un manifiesto de tarea respaldada' -Filter 'Manifiestos JSON (*.json)|*.json'
+        $manifestPaths = Select-PathDialog -DialogType 'File' -Title 'Selecciona un manifiesto de tarea respaldada' -Filter 'Manifiestos JSON (*.json)|*.json' -SingleFile
         if (-not $manifestPaths) { return }
         $manifestPath = [string]$manifestPaths[0]
         try {
@@ -486,7 +571,7 @@ function Show-ScheduledTasks {
 
             $existing = Get-ScheduledTask -TaskName ([string]$manifest.TaskName) -TaskPath ([string]$manifest.TaskPath) -ErrorAction SilentlyContinue
             if ($existing -and [System.Windows.Forms.MessageBox]::Show('La tarea ya existe. Deseas reemplazarla?', 'Restaurar tarea', 4, 48) -ne 'Yes') { return }
-            $journal = New-AegisOperationJournal -Module 'Software' -Action 'ScheduledTask.Restore' -Targets @(
+            $journal = New-AegisOperationJournal -Module 'TareasProgramadas' -Action 'ScheduledTask.Restore' -Targets @(
                 [ordered]@{ TaskName=$manifest.TaskName; TaskPath=$manifest.TaskPath; Manifest=$manifestPath }
             )
             $xmlText = Get-Content -LiteralPath $xmlPath -Raw -ErrorAction Stop
@@ -527,6 +612,7 @@ function Show-ScheduledTasks {
     $btnDisable.Add_Click({ & $Apply -Mode 'Disable' })
     $btnDelete.Add_Click({ & $Apply -Mode 'Delete' })
 
+    Set-AegisWindowTheme -Form $form
     $form.ShowDialog() | Out-Null
     $form.Dispose()
 }

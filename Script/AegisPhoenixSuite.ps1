@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Suite de optimizacion, gestion, seguridad y diagnostico para Windows 11 y 10.
 .DESCRIPTION
@@ -9,7 +9,7 @@
 .AUTHOR
     SOFTMAXTER
 .VERSION
-    4.9.6
+    4.9.
 
 # ==============================================================================
 # Copyright (C) 2026 SOFTMAXTER
@@ -39,12 +39,19 @@
 
 #>
 
-$script:Version = "4.9.6"
-$script:SoftwareEngine = 'Winget'
+$script:Version = "4.9.7"
 $script:AegisScriptRoot = $PSScriptRoot
+$script:logDir = $null
+$script:logFile = $null
+$Script:SingleInstanceMutex = $null
+$Script:SingleInstanceMutexOwned = $false
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
+try { [System.Windows.Forms.Application]::EnableVisualStyles() } catch {}
+try {
+    [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
+} catch {}
 
 function Write-Log {
     [CmdletBinding()]
@@ -56,20 +63,85 @@ function Write-Log {
         [Parameter(Mandatory=$true)]
         [string]$Message
     )
-    
+
+    # Si fallo la inicializacion del log y la variable es nula, salimos silenciosamente
+    if ([string]::IsNullOrWhiteSpace($script:logFile)) { return }
+
     try {
-        $parentDir = Split-Path -Parent $PSScriptRoot
-        $logDir = Join-Path -Path $parentDir -ChildPath "Logs"
-        if (-not (Test-Path $logDir)) {
-            New-Item -Path $logDir -ItemType Directory -Force | Out-Null
-        }
-        $logFile = Join-Path -Path $logDir -ChildPath "Registro.log"
-        
-        $timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
-        "[$timestamp] [$LogLevel] - $Message" | Out-File -FilePath $logFile -Append -Encoding utf8
+        $timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss.fff"
+        "[$timestamp] [$LogLevel] - $Message" | Out-File -LiteralPath $script:logFile -Append -Encoding utf8
     }
     catch {
         Write-Warning "No se pudo escribir en el archivo de log: $_"
+    }
+}
+
+function Initialize-AegisLogSession {
+    [CmdletBinding()]
+    param(
+        [string]$LogDir,
+        [ValidateRange(1, 1024)][int]$MaxLogSizeMB = 5
+    )
+
+    try {
+        if ([string]::IsNullOrWhiteSpace($LogDir)) {
+            $baseScriptRoot = if (-not [string]::IsNullOrWhiteSpace($script:AegisScriptRoot)) {
+                $script:AegisScriptRoot
+            } elseif (-not [string]::IsNullOrWhiteSpace($PSScriptRoot)) {
+                $PSScriptRoot
+            } else {
+                $PWD.Path
+            }
+            $parentDir = Split-Path -Parent $baseScriptRoot
+            $LogDir = Join-Path -Path $parentDir -ChildPath "Logs"
+        }
+
+        $script:logDir = $LogDir
+        if (-not (Test-Path -LiteralPath $script:logDir -PathType Container)) {
+            New-Item -Path $script:logDir -ItemType Directory -Force -ErrorAction Stop | Out-Null
+        }
+
+        $script:logFile = Join-Path -Path $script:logDir -ChildPath "Registro.log"
+
+        # --- LOGICA DE ROTACION (Se ejecuta SOLO al abrir Aegis Phoenix Suite) ---
+        if (Test-Path -LiteralPath $script:logFile -PathType Leaf) {
+            $logItem = Get-Item -LiteralPath $script:logFile -ErrorAction Stop
+
+            # Si supera el limite, rotamos el archivo antes de iniciar la sesion
+            if ($logItem.Length -gt ($MaxLogSizeMB * 1MB)) {
+                Write-Host "Realizando mantenimiento del archivo de Log..." -ForegroundColor Gray
+                $oldLogFile = Join-Path -Path $script:logDir -ChildPath "Registro_old.log"
+
+                # Sobrescribe el backup viejo con el log grande actual y empieza uno nuevo
+                Move-Item -LiteralPath $script:logFile -Destination $oldLogFile -Force -ErrorAction Stop
+            }
+        }
+        return $true
+    }
+    catch {
+        Write-Warning "No se pudo crear o rotar el directorio de Logs. El registro de eventos se desactivara. Error: $($_.Exception.Message)"
+        $script:logFile = $null
+        return $false
+    }
+}
+
+function Release-SingleInstanceMutex {
+    $mutex = $Script:SingleInstanceMutex
+    try {
+        if ($null -ne $mutex -and $Script:SingleInstanceMutexOwned) {
+            $mutex.ReleaseMutex()
+        }
+    } catch {
+        Write-Warning "No se pudo liberar el mutex de instancia unica: $($_.Exception.Message)"
+    } finally {
+        try {
+            if ($null -ne $mutex) { $mutex.Dispose() }
+        } catch {
+            Write-Warning "No se pudo cerrar el mutex de instancia unica: $($_.Exception.Message)"
+        } finally {
+            $Script:SingleInstanceMutex = $null
+            $Script:SingleInstanceMutexOwned = $false
+        }
     }
 }
 
@@ -147,7 +219,7 @@ function Invoke-AegisNativeProcess {
         [switch]$NoThrow
     )
 
-    $resolvedCommand = Get-Command $FilePath -ErrorAction SilentlyContinue | Select-Object -First 1
+    $resolvedCommand = Get-Command -Name $FilePath -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $resolvedCommand -and -not (Test-Path -LiteralPath $FilePath -PathType Leaf)) {
         throw "No se encontro el ejecutable requerido: $FilePath"
     }
@@ -184,14 +256,15 @@ function Invoke-AegisNativeProcess {
             if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
                 $timedOut = $true
                 try { $process.Kill() } catch {}
-                $process.WaitForExit()
+                [void]$process.WaitForExit(5000)
             }
         } else {
             $process.WaitForExit()
         }
         if (-not $StreamOutput) {
-            $stdout = $stdoutTask.Result
-            $stderr = $stderrTask.Result
+            $streamWaitMs = if ($timedOut) { 2000 } else { 15000 }
+            if ($stdoutTask.Wait($streamWaitMs)) { $stdout = $stdoutTask.Result }
+            if ($stderrTask.Wait($streamWaitMs)) { $stderr = $stderrTask.Result }
         }
         $exitCode = if ($timedOut) { -1 } else { $process.ExitCode }
     } finally {
@@ -305,6 +378,484 @@ function Complete-AegisOperationJournal {
     return $Journal.Path
 }
 
+# --- HELPERS COMPARTIDOS DEL NUCLEO (eliminan acoplamiento entre modulos) ---
+function Select-PathDialog {
+    param(
+        [Parameter(Mandatory=$true)]
+        [ValidateSet('Folder', 'File')]
+        [string]$DialogType,
+
+        [string]$Title,
+
+        [string]$Filter = "Todos los archivos (*.*)|*.*",
+
+        [switch]$SingleFile
+    )
+
+    $dialog = $null
+    try {
+        Add-Type -AssemblyName System.Windows.Forms
+        if ($DialogType -eq 'Folder') {
+            $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
+            $dialog.Description = $Title
+            if ($dialog.ShowDialog() -eq 'OK') {
+                return $dialog.SelectedPath
+            }
+        } elseif ($DialogType -eq 'File') {
+            $dialog = New-Object System.Windows.Forms.OpenFileDialog
+            $dialog.Title = $Title
+            $dialog.Filter = $Filter
+            $dialog.CheckFileExists = $true
+            $dialog.CheckPathExists = $true
+            $dialog.Multiselect = -not $SingleFile
+            if ($dialog.ShowDialog() -eq 'OK') {
+                return $dialog.FileNames
+            }
+        }
+    } catch {
+        Write-Error "No se pudo mostrar el dialogo. Error: $($_.Exception.Message)"
+    } finally {
+        if ($dialog) { $dialog.Dispose() }
+    }
+
+    return $null
+}
+
+function Invoke-ExplorerRestart {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param()
+
+    Write-Host "`n[+] Reiniciando el Explorador de Windows para aplicar los cambios visuales..." -ForegroundColor Yellow
+    Write-Log -LogLevel ACTION -Message "Reiniciando el Explorador de Windows a peticion del usuario."
+
+    if ($PSCmdlet.ShouldProcess("explorer.exe", "Reiniciar")) {
+        try {
+            $explorerProcesses = @(Get-Process -Name explorer -ErrorAction SilentlyContinue)
+            if ($explorerProcesses.Count -gt 0) {
+                $explorerProcesses | Stop-Process -Force -ErrorAction Stop
+                Write-Host "   - Proceso(s) detenido(s)." -ForegroundColor Gray
+                foreach ($proc in $explorerProcesses) {
+                    try { [void]$proc.WaitForExit(5000) } catch {}
+                }
+            }
+
+            Start-Sleep -Milliseconds 600
+            if (-not (Get-Process -Name explorer -ErrorAction SilentlyContinue)) {
+                Start-Process "explorer.exe"
+                Write-Host "   - Proceso iniciado." -ForegroundColor Gray
+            } else {
+                Write-Host "   - El shell del Explorador se reinicio automaticamente." -ForegroundColor Gray
+            }
+            Write-Host "[OK] El Explorador de Windows se ha reiniciado." -ForegroundColor Green
+        }
+        catch {
+            Write-Error "No se pudo reiniciar el Explorador de Windows. Es posible que deba reiniciar la sesion manualmente. Error: $($_.Exception.Message)"
+            Write-Log -LogLevel ERROR -Message "Fallo el reinicio del Explorador de Windows. Motivo: $($_.Exception.Message)"
+            if (-not (Get-Process -Name explorer -ErrorAction SilentlyContinue)) {
+                Start-Process "explorer.exe" -ErrorAction SilentlyContinue
+            }
+        }
+    }
+}
+
+function ConvertTo-AegisServiceStartupType {
+    param([Parameter(Mandatory=$true)][string]$StartMode)
+    switch ($StartMode.Trim()) {
+        { $_ -in 'Auto', 'Automatic' } { return 'Automatic' }
+        { $_ -in 'Demand', 'Manual' } { return 'Manual' }
+        'Disabled' { return 'Disabled' }
+        default { throw "Tipo de inicio de servicio no compatible: '$StartMode'." }
+    }
+}
+
+function Get-AegisServiceExecutablePath {
+    param([AllowNull()][string]$PathName)
+    if ([string]::IsNullOrWhiteSpace($PathName)) { return $null }
+    $expanded = [Environment]::ExpandEnvironmentVariables($PathName.Trim())
+    $candidate = $null
+    if ($expanded.StartsWith('"')) {
+        $closingQuote = $expanded.IndexOf('"', 1)
+        if ($closingQuote -gt 1) { $candidate = $expanded.Substring(1, $closingQuote - 1) }
+    }
+    if (-not $candidate) {
+        $match = [regex]::Match($expanded, '^(.*?\.exe)(?:\s|$)', 'IgnoreCase')
+        if ($match.Success) { $candidate = $match.Groups[1].Value.Trim('"') }
+        else { $candidate = $expanded.Split(' ')[0].Trim('"') }
+    }
+    if ([string]::IsNullOrWhiteSpace($candidate)) { return $null }
+    if ($candidate -match '^\\\?\?\\(.+)$') { $candidate = $matches[1] }
+    if ($candidate -match '^\\SystemRoot\\(.+)$') {
+        $candidate = Join-Path $env:SystemRoot $matches[1]
+    } elseif ($candidate -match '^(?i)(System32|SysWOW64)\\') {
+        $candidate = Join-Path $env:SystemRoot $candidate
+    }
+    return $candidate
+}
+
+function Get-AegisServiceSnapshot {
+    param([Parameter(Mandatory=$true)][string]$Name)
+    $escapedName = $Name.Replace("'", "''")
+    $service = Get-CimInstance Win32_Service -Filter "Name='$escapedName'" -ErrorAction Stop
+    if (-not $service) { throw "El servicio '$Name' no existe en este equipo." }
+    $serviceRegPath = "HKLM:\SYSTEM\CurrentControlSet\Services\$Name"
+    $delayed = try { [int](Get-ItemProperty -LiteralPath $serviceRegPath -Name DelayedAutoStart -ErrorAction Stop).DelayedAutoStart } catch { 0 }
+    $serviceController = Get-Service -Name $Name -ErrorAction Stop
+    return [PSCustomObject]@{
+        Name=$Name; StartupType=(ConvertTo-AegisServiceStartupType $service.StartMode)
+        DelayedAutoStart=$delayed; WasRunning=($service.State -eq 'Running')
+        StartName=$service.StartName; PathName=$service.PathName
+        Dependencies=@($serviceController.ServicesDependedOn.Name)
+        Dependents=@($serviceController.DependentServices.Name)
+        CapturedAt=(Get-Date).ToString('o')
+    }
+}
+
+function Restore-AegisServiceSnapshot {
+    param([Parameter(Mandatory=$true)]$Snapshot)
+    Set-Service -Name $Snapshot.Name -StartupType (ConvertTo-AegisServiceStartupType $Snapshot.StartupType) -ErrorAction Stop
+    $serviceRegPath = "HKLM:\SYSTEM\CurrentControlSet\Services\$($Snapshot.Name)"
+    if ($Snapshot.StartupType -eq 'Automatic') {
+        Set-ItemProperty -LiteralPath $serviceRegPath -Name DelayedAutoStart -Value ([int]$Snapshot.DelayedAutoStart) -Type DWord -Force -ErrorAction Stop
+    }
+    if ([bool]$Snapshot.WasRunning) {
+        Start-Service -Name $Snapshot.Name -ErrorAction Stop
+    } else {
+        $current = Get-Service -Name $Snapshot.Name -ErrorAction Stop
+        if ($current.Status -eq 'Running') { Stop-Service -Name $Snapshot.Name -Force -ErrorAction Stop }
+    }
+}
+
+function Get-AegisServiceDisableImpact {
+    param([Parameter(Mandatory=$true)][string]$Name)
+    $criticalNames = @(
+        'RpcSs','DcomLaunch','EventLog','PlugPlay','Power','SamSs','Winmgmt','BFE','MpsSvc','LSM','ProfSvc','Schedule',
+        'WinDefend','MDCoreSvc','WdNisSvc','Sense','SecurityHealthService','CryptSvc','Dhcp','Dnscache','NlaSvc',
+        'gpsvc','UserManager','BrokerInfrastructure','SystemEventsBroker','StateRepository','CoreMessagingRegistrar',
+        'Appinfo','TrustedInstaller','wuauserv','nsi','LanmanWorkstation','LanmanServer','Netman','EventSystem','SENS',
+        'VaultSvc','WinHttpAutoProxySvc','TimeBrokerSvc','RpcEptMapper'
+    )
+    $controller = Get-Service -Name $Name -ErrorAction Stop
+    $activeDependentNames = [System.Collections.Generic.List[string]]::new()
+    foreach ($dep in @($controller.DependentServices | Where-Object { $_.Status -eq 'Running' -or $_.StartType -eq 'Automatic' })) {
+        $activeDependentNames.Add([string]$dep.Name)
+    }
+
+    # Dependencias en tiempo de ejecucion no declaradas en SCM (ej. HNS/Hyper-V/WSL2/Sandbox usan SharedAccess e iphlpsvc)
+    if ($Name -ieq 'SharedAccess') {
+        foreach ($virtSvcName in @('hns','vmms','LxssManager','WSLService')) {
+            $virtSvc = Get-Service -Name $virtSvcName -ErrorAction SilentlyContinue
+            if ($virtSvc -and ($virtSvc.Status -eq 'Running' -or $virtSvc.StartType -eq 'Automatic')) {
+                $activeDependentNames.Add("$virtSvcName (Hyper-V/WSL2/Sandbox)")
+            }
+        }
+    } elseif ($Name -ieq 'iphlpsvc') {
+        foreach ($virtSvcName in @('hns','LxssManager','WSLService')) {
+            $virtSvc = Get-Service -Name $virtSvcName -ErrorAction SilentlyContinue
+            if ($virtSvc -and ($virtSvc.Status -eq 'Running' -or $virtSvc.StartType -eq 'Automatic')) {
+                $activeDependentNames.Add("$virtSvcName (WSL2/Hyper-V)")
+            }
+        }
+    }
+
+    $uniqueDeps = @($activeDependentNames | Sort-Object -Unique)
+    return [PSCustomObject]@{
+        IsCritical=($Name -in $criticalNames)
+        ActiveDependents=$uniqueDeps
+        CanStop=[bool]$controller.CanStop
+        Risk=$(if ($Name -in $criticalNames) { 'Blocked' } elseif ($uniqueDeps.Count -gt 0) { 'High' } else { 'Normal' })
+    }
+}
+
+# --- FUNCIONES AUXILIARES DE AJUSTE DE TEXTO EN CONSOLA (WORD WRAP) ---
+function Get-AegisConsoleWrapWidth {
+    [CmdletBinding()]
+    param(
+        [int]$MaxWidth = 0,
+        [int]$Margin = 2,
+        [int]$Minimum = 40,
+        [int]$Default = 78
+    )
+
+    if ($MaxWidth -gt 0) {
+        return [Math]::Max(10, $MaxWidth)
+    }
+
+    $rawWidth = 0
+    try {
+        $cw = [Console]::WindowWidth
+        if ($cw -gt 10) { $rawWidth = $cw }
+    } catch {}
+    if ($rawWidth -le 10) {
+        try {
+            $rw = $Host.UI.RawUI.WindowSize.Width
+            if ($rw -gt 10) { $rawWidth = $rw }
+        } catch {}
+    }
+
+    if ($rawWidth -le 10) {
+        return $Default
+    }
+    $target = $rawWidth - $Margin
+    if ($target -lt $Minimum) {
+        return [Math]::Max(10, $rawWidth - 1)
+    }
+    return $target
+}
+
+function Format-WrappedText {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory=$true)]
+        [AllowEmptyString()]
+        [string]$Text,
+
+        [Parameter(Mandatory=$false)]
+        [int]$Indent = 0,
+
+        [Parameter(Mandatory=$false)]
+        [int]$MaxWidth = 0,
+
+        [Parameter(Mandatory=$false)]
+        [string]$FirstPrefix = '',
+
+        [Parameter(Mandatory=$false)]
+        [string]$NextPrefix = '',
+
+        [Parameter(Mandatory=$false)]
+        [switch]$AutoHangingIndent
+    )
+
+    if ($Indent -lt 0) { $Indent = 0 }
+    $effectiveMaxWidth = Get-AegisConsoleWrapWidth -MaxWidth $MaxWidth
+    $hasExplicitFirst  = $PSBoundParameters.ContainsKey('FirstPrefix')
+    $hasExplicitNext   = $PSBoundParameters.ContainsKey('NextPrefix')
+    $hasExplicitIndent = $PSBoundParameters.ContainsKey('Indent') -and ($Indent -gt 0)
+
+    # Dividir una palabra mas larga que el ancho disponible, prefiriendo separadores naturales
+    $splitLongWord = {
+        param([string]$Word, [int]$Limit)
+        $chunks = New-Object System.Collections.Generic.List[string]
+        $remaining = $Word
+        $safeLimit = [Math]::Max(1, $Limit)
+        while ($remaining.Length -gt $safeLimit) {
+            $cut = $safeLimit
+            $minBreak = [Math]::Max(1, [int][Math]::Floor($safeLimit * 0.4))
+            for ($idx = $safeLimit - 1; $idx -ge $minBreak; $idx--) {
+                $ch = $remaining[$idx]
+                if ($ch -eq '\' -or $ch -eq '/' -or $ch -eq '-' -or $ch -eq ',' -or $ch -eq ';') {
+                    $cut = $idx + 1
+                    break
+                }
+            }
+            $chunks.Add($remaining.Substring(0, $cut))
+            $remaining = $remaining.Substring($cut)
+        }
+        if ($remaining.Length -gt 0) {
+            $chunks.Add($remaining)
+        }
+        return [string[]]$chunks.ToArray()
+    }
+
+    $indentation = if ($Indent -gt 0) { " " * $Indent } else { "" }
+
+    if ($Text.Length -eq 0) {
+        if ($hasExplicitFirst) { return [string[]]@($FirstPrefix) }
+        return [string[]]@($indentation)
+    }
+
+    $paragraphs = @($Text -split "\r\n|\n|\r")
+    $result = New-Object System.Collections.Generic.List[string]
+    $isFirstParagraph = $true
+
+    foreach ($para in $paragraphs) {
+        if ([string]::IsNullOrWhiteSpace($para)) {
+            if ($paragraphs.Count -eq 1) {
+                if ($hasExplicitFirst) { $result.Add($FirstPrefix) }
+                else { $result.Add($indentation) }
+            } else {
+                $result.Add("")
+            }
+            continue
+        }
+
+        $pFirst = ""
+        $pNext  = ""
+        $body   = $para
+
+        if ($hasExplicitFirst -or $hasExplicitNext) {
+            if ($isFirstParagraph) {
+                $pFirst = if ($hasExplicitFirst) { $FirstPrefix } else { $indentation }
+            } else {
+                $pFirst = if ($hasExplicitNext) { $NextPrefix } elseif ($hasExplicitFirst) { " " * $FirstPrefix.Length } else { $indentation }
+            }
+            $pNext = if ($hasExplicitNext) { $NextPrefix } elseif ($hasExplicitFirst) { " " * $FirstPrefix.Length } else { $indentation }
+            $body = $para.Trim()
+        }
+        elseif ($AutoHangingIndent -and -not $hasExplicitIndent) {
+            $leadSpaces = ""
+            if ($para -match '^([ ]+)') {
+                $leadSpaces = $Matches[1]
+            }
+            $trimmed = $para.Substring($leadSpaces.Length).TrimEnd()
+            $minAvail = 22
+            $pFirst = $leadSpaces
+            $pNext  = $leadSpaces
+            $body   = $trimmed
+
+            # 1) Filas clave-valor alineadas con espacio antes de ":" (incluye viñeta "-" opcional)
+            if ($trimmed -match '^((?:-\s+)?[^\[:\r\n][^:\r\n]{1,36}\s+:\s+)(.+)$') {
+                $lbl  = $Matches[1]
+                $rest = $Matches[2]
+                if (($leadSpaces.Length + $lbl.Length) -le ($effectiveMaxWidth - $minAvail)) {
+                    $pFirst = $leadSpaces + $lbl
+                    $pNext  = " " * $pFirst.Length
+                    $body   = $rest
+                }
+            }
+            # 2) Viñetas/marcadores iniciales: "- ", "* ", "> ", "-> "
+            elseif ($trimmed -match '^((?:-|->|\*|>|\u2022)\s+)(.+)$') {
+                $marker = $Matches[1]
+                $rest   = $Matches[2]
+                if (($leadSpaces.Length + $marker.Length) -le ($effectiveMaxWidth - $minAvail)) {
+                    $pFirst = $leadSpaces + $marker
+                    $pNext  = " " * $pFirst.Length
+                    $body   = $rest
+                }
+            }
+            # 3) Etiquetas entre corchetes al inicio (ej. "[OK] ", "[AVISO] ", "[!] ")
+            elseif ($trimmed -match '^(\[[^\]\r\n]{1,28}\]\s+)(.+)$') {
+                $tag  = $Matches[1]
+                $rest = $Matches[2]
+                $tagFullLen = $leadSpaces.Length + $tag.Length
+                if ($tagFullLen -le 20 -and $tagFullLen -le ($effectiveMaxWidth - $minAvail)) {
+                    $pFirst = $leadSpaces + $tag
+                    $pNext  = " " * $pFirst.Length
+                    $body   = $rest
+                } elseif (($leadSpaces.Length + 2) -le ($effectiveMaxWidth - $minAvail)) {
+                    $pFirst = $leadSpaces
+                    $pNext  = $leadSpaces + "  "
+                    $body   = $trimmed
+                }
+            }
+
+            if ($pNext.Length -gt ($effectiveMaxWidth - 16)) {
+                $pNext = " " * [Math]::Max(0, [Math]::Min($leadSpaces.Length, $effectiveMaxWidth - 20))
+            }
+        }
+        else {
+            $pFirst = $indentation
+            $pNext  = $indentation
+            $body   = $para.Trim()
+        }
+
+        $availFirst = [Math]::Max(1, $effectiveMaxWidth - $pFirst.Length)
+        $availNext  = [Math]::Max(1, $effectiveMaxWidth - $pNext.Length)
+
+        $words = @($body -split '\s+' | Where-Object { $_ -ne '' })
+        $paraLines = New-Object System.Collections.Generic.List[string]
+        $currentLine = ""
+        $currentAvail = $availFirst
+
+        foreach ($word in $words) {
+            if ($currentLine.Length -eq 0) {
+                if ($word.Length -le $currentAvail) {
+                    $currentLine = $word
+                } else {
+                    $chunks = @(& $splitLongWord $word $currentAvail)
+                    for ($ci = 0; $ci -lt ($chunks.Count - 1); $ci++) {
+                        $paraLines.Add($chunks[$ci])
+                        $currentAvail = $availNext
+                    }
+                    $currentLine = $chunks[$chunks.Count - 1]
+                }
+            }
+            elseif (($currentLine.Length + 1 + $word.Length) -le $currentAvail) {
+                $currentLine += " " + $word
+            }
+            else {
+                $paraLines.Add($currentLine)
+                $currentLine = ""
+                $currentAvail = $availNext
+                if ($word.Length -le $currentAvail) {
+                    $currentLine = $word
+                } else {
+                    $chunks = @(& $splitLongWord $word $currentAvail)
+                    for ($ci = 0; $ci -lt ($chunks.Count - 1); $ci++) {
+                        $paraLines.Add($chunks[$ci])
+                    }
+                    $currentLine = $chunks[$chunks.Count - 1]
+                }
+            }
+        }
+        if ($currentLine.Length -gt 0) {
+            $paraLines.Add($currentLine)
+        }
+
+        for ($li = 0; $li -lt $paraLines.Count; $li++) {
+            $pfx = if ($li -eq 0) { $pFirst } else { $pNext }
+            $result.Add("$pfx$($paraLines[$li])")
+        }
+        $isFirstParagraph = $false
+    }
+
+    return [string[]]$result.ToArray()
+}
+
+function Write-AegisWrappedHost {
+    [CmdletBinding()]
+    param(
+        [Parameter(Position = 0)]
+        [AllowEmptyString()]
+        [AllowNull()]
+        [string[]]$Text,
+
+        [Parameter(Mandatory = $false)]
+        [Alias('Color')]
+        [string]$ForegroundColor = '',
+
+        [Parameter(Mandatory = $false)]
+        [string]$BackgroundColor = '',
+
+        [Parameter(Mandatory = $false)]
+        [int]$Indent = 0,
+
+        [Parameter(Mandatory = $false)]
+        [string]$FirstPrefix = '',
+
+        [Parameter(Mandatory = $false)]
+        [string]$NextPrefix = '',
+
+        [Parameter(Mandatory = $false)]
+        [int]$MaxWidth = 0,
+
+        [Parameter(Mandatory = $false)]
+        [switch]$NoAutoHang
+    )
+
+    if ($null -eq $Text -or $Text.Count -eq 0) { return }
+    $combined = $Text -join "`n"
+
+    $fmtParams = @{
+        Text     = $combined
+        MaxWidth = $MaxWidth
+    }
+    if ($PSBoundParameters.ContainsKey('Indent'))      { $fmtParams['Indent'] = $Indent }
+    if ($PSBoundParameters.ContainsKey('FirstPrefix')) { $fmtParams['FirstPrefix'] = $FirstPrefix }
+    if ($PSBoundParameters.ContainsKey('NextPrefix'))  { $fmtParams['NextPrefix'] = $NextPrefix }
+    if (-not $NoAutoHang -and -not $PSBoundParameters.ContainsKey('FirstPrefix') -and -not $PSBoundParameters.ContainsKey('NextPrefix') -and (-not $PSBoundParameters.ContainsKey('Indent') -or $Indent -eq 0)) {
+        $fmtParams['AutoHangingIndent'] = $true
+    }
+
+    $lines = @(Format-WrappedText @fmtParams)
+    $whParams = @{}
+    if (-not [string]::IsNullOrWhiteSpace($ForegroundColor)) { $whParams['ForegroundColor'] = $ForegroundColor }
+    if (-not [string]::IsNullOrWhiteSpace($BackgroundColor)) { $whParams['BackgroundColor'] = $BackgroundColor }
+
+    foreach ($line in $lines) {
+        Write-Host $line @whParams
+    }
+}
+
 # --- INICIO DEL MODULO DE AUTO-ACTUALIZACION ---
 function Invoke-FullRepoUpdater {
     $repoUser = "SOFTMAXTER"
@@ -320,12 +871,13 @@ function Invoke-FullRepoUpdater {
     try {
         $response = Invoke-WebRequest -Uri $versionUrl -UseBasicParsing -Headers @{"Cache-Control"="no-cache"} -TimeoutSec 5 -ErrorAction Stop
 
-        # Separar el contenido del archivo por saltos de linea
-        $lines = $response.Content -split "`r?`n" | ForEach-Object { $_.Trim() }
+        # Separar el contenido del archivo por saltos de linea (eliminando BOM UTF-8 si existe)
+        $cleanContent = ([string]$response.Content).TrimStart([char]0xFEFF)
+        $lines = $cleanContent -split "`r?`n" | ForEach-Object { $_.Trim() }
 
         if ($lines.Count -gt 0) {
-            # La primera linea es la version; se elimina una 'v' inicial si existe.
-            $remoteVersionStr = $lines[0] -replace '(?i)^v', ''
+            # La primera linea es la version; se elimina BOM residual o 'v' inicial si existe.
+            $remoteVersionStr = ($lines[0].TrimStart([char]0xFEFF) -replace '(?i)^v', '').Trim()
 
             # Extraer las novedades entre separadores.
             $inChangelog = $false
@@ -334,9 +886,8 @@ function Invoke-FullRepoUpdater {
                     if (-not $inChangelog) {
                         $inChangelog = $true
                         continue
-                    } else {
-                        break
                     }
+                    break
                 }
 
                 if ($inChangelog -and -not [string]::IsNullOrWhiteSpace($lines[$i])) {
@@ -345,31 +896,22 @@ function Invoke-FullRepoUpdater {
             }
         }
 
-        if ([string]::IsNullOrWhiteSpace($remoteVersionStr)) {
-            throw "El servidor devolvio un archivo de version vacio o no valido."
+        if ([string]::IsNullOrWhiteSpace($remoteVersionStr) -or $remoteVersionStr -notmatch '^\d+(?:\.\d+){1,3}$') {
+            throw "El servidor devolvio una cadena de version no valida: '$remoteVersionStr'."
         }
 
-        try {
-            if ([System.Version]$remoteVersionStr -gt [System.Version]$script:Version) {
-                $updateAvailable = $true
-            }
-        }
-        catch {
-            Write-Log -LogLevel WARN -Message "UPDATER: No fue posible comparar las versiones como System.Version. Se usara comparacion de texto. Detalle: $($_.Exception.Message)"
-            if ($remoteVersionStr -ne $script:Version) {
-                $updateAvailable = $true
-            }
+        if ([System.Version]$remoteVersionStr -gt [System.Version]$script:Version) {
+            $updateAvailable = $true
         }
     }
     catch {
-        $line = $_.InvocationInfo.ScriptLineNumber
-        Write-Log -LogLevel ERROR -Message "UPDATER: Fallo la comprobacion de actualizaciones. Error: $($_.Exception.Message). Linea: $line."
+        $errorLine = $_.InvocationInfo.ScriptLineNumber
+        Write-Log -LogLevel ERROR -Message "UPDATER: Fallo la comprobacion de actualizaciones. Error: $($_.Exception.Message). Linea: $errorLine."
         return
     }
 
-    if (-not $updateAvailable) {
-        return
-    }
+    # Si no existe una version superior, el updater permanece silencioso en el log.
+    if (-not $updateAvailable) { return }
 
     Write-Log -LogLevel INFO -Message "UPDATER: Version remota detectada: v$remoteVersionStr. Version local: v$($script:Version)."
     Write-Log -LogLevel INFO -Message "UPDATER: Nueva version disponible: v$remoteVersionStr."
@@ -384,14 +926,21 @@ function Invoke-FullRepoUpdater {
     if ($changelog.Count -gt 0) {
         Write-Host "  -------------------------------------------------------" -ForegroundColor Cyan
         Write-Host "     NOVEDADES Y CAMBIOS: " -ForegroundColor Magenta
+
+        # 1. Obtener el ancho dinamico de la ventana para adaptar el texto
+        $consoleWidth = Get-AegisConsoleWrapWidth -Margin 4
+
         foreach ($line in $changelog) {
-            Write-Host "      $line" -ForegroundColor White
+            # 2. Envolver por palabras completas con sangria francesa para viñetas (-)
+            $nextPfx = if ($line -match '^((?:-|->|\*|\u2022)\s+)') { "      " + (" " * $Matches[1].Length) } elseif ($line.StartsWith("-")) { "        " } else { "      " }
+            Write-AegisWrappedHost -Text $line -FirstPrefix "      " -NextPrefix $nextPfx -MaxWidth $consoleWidth -ForegroundColor White
         }
     }
     Write-Host "  =======================================================" -ForegroundColor Cyan
 
-    $updateChoice = (Read-Host "`n  [?] Deseas descargar e instalar la actualizacion ahora? (S/N)").ToUpper()
-    if ($updateChoice -ne 'S') {
+    $rawChoice = Read-Host "`n  [?] Deseas descargar e instalar la actualizacion ahora? (S/N)"
+    $updateChoice = if ($null -ne $rawChoice) { $rawChoice.Trim() } else { '' }
+    if ($updateChoice.ToUpperInvariant() -notin @('S', 'SI', 'SÍ', 'Y', 'YES')) {
         Write-Host "`n  [i] Actualizacion pospuesta por el usuario." -ForegroundColor Gray
         Write-Log -LogLevel INFO -Message "UPDATER: Actualizacion a v$remoteVersionStr pospuesta por el usuario. Respuesta: '$updateChoice'."
         Start-Sleep -Seconds 1
@@ -409,7 +958,7 @@ function Invoke-FullRepoUpdater {
     try {
         # Determinar de forma segura la carpeta raiz de instalacion.
         # AegisPhoenixSuite.ps1 vive en \Script, por eso usamos su carpeta padre.
-        $scriptRoot = if (-not [string]::IsNullOrWhiteSpace($PSScriptRoot)) {
+        $updaterScriptRoot = if (-not [string]::IsNullOrWhiteSpace($PSScriptRoot)) {
             $PSScriptRoot
         } elseif (-not [string]::IsNullOrWhiteSpace($PSCommandPath)) {
             Split-Path -Path $PSCommandPath -Parent
@@ -417,9 +966,9 @@ function Invoke-FullRepoUpdater {
             $PWD.Path
         }
 
-        $installPath = Split-Path -Path $scriptRoot -Parent
+        $installPath = Split-Path -Path $updaterScriptRoot -Parent
         if ([string]::IsNullOrWhiteSpace($installPath) -or -not (Test-Path -LiteralPath $installPath -PathType Container)) {
-            throw "No se pudo determinar una ruta de instalacion valida. ScriptRoot: '$scriptRoot'"
+            throw "No se pudo determinar una ruta de instalacion valida. ScriptRoot: '$updaterScriptRoot'"
         }
 
         Write-Log -LogLevel INFO -Message "UPDATER: Ruta de instalacion resuelta: '$installPath'."
@@ -427,7 +976,6 @@ function Invoke-FullRepoUpdater {
         $tempZip = Join-Path -Path $installPath -ChildPath "update.zip"
         $tempExtract = Join-Path -Path $installPath -ChildPath "update_extracted"
         $batPath = Join-Path -Path $installPath -ChildPath "ApplyUpdate.cmd"
-        $exePath = Join-Path -Path $installPath -ChildPath "AegisPhoenixSuite.exe"
 
         if (Test-Path -LiteralPath $tempExtract) {
             Write-Log -LogLevel ACTION -Message "UPDATER: Eliminando carpeta temporal anterior '$tempExtract'."
@@ -466,30 +1014,35 @@ function Invoke-FullRepoUpdater {
         if (-not (Test-Path -LiteralPath $repoExtractedPath -PathType Container)) {
             throw "La estructura esperada del paquete no existe: '$repoExtractedPath'."
         }
-        Write-Log -LogLevel INFO -Message "UPDATER: Extraccion completada correctamente."
+        $extractedCore = Join-Path -Path $repoExtractedPath -ChildPath "Script\AegisPhoenixSuite.ps1"
+        $extractedVersion = Join-Path -Path $repoExtractedPath -ChildPath "version.txt"
+        if (-not (Test-Path -LiteralPath $extractedCore -PathType Leaf) -or -not (Test-Path -LiteralPath $extractedVersion -PathType Leaf)) {
+            throw "El paquete descargado esta incompleto (faltan archivos principales de Aegis Phoenix Suite)."
+        }
+        Write-Log -LogLevel INFO -Message "UPDATER: Extraccion y validacion estructural completadas correctamente."
 
         Write-Host "   > Generando motor de inyeccion..." -ForegroundColor Cyan
         Write-Log -LogLevel ACTION -Message "UPDATER: Generando instalador diferido '$batPath'."
 
-        # El proceso CMD continua despues de que PowerShell termina; por eso
-        # escribe directamente en Logs\Registro.log.
-        # Guardamos el PID actual para que ApplyUpdate.cmd espere de forma
-        # dinamica a que este proceso libere los archivos, sin depender de
-        # un timeout fijo.
-        $updaterParentPid = $PID
+        # ApplyUpdate.cmd continuara despues de que PowerShell termine. Se le pasa
+        # el PID actual para esperar solo el tiempo necesario hasta liberar archivos.
+        # Todas las rutas usan %~dp0 y UTF-8 sin BOM (chcp 65001) sin EnableDelayedExpansion
+        # para soportar caracteres Unicode, espacios, parentesis y signos '!' sin corrupcion.
+        $updaterParentPid = [int]$PID
 
         $batContent = @"
 @echo off
-setlocal EnableExtensions EnableDelayedExpansion
+setlocal EnableExtensions
+chcp 65001 >NUL
 title Instalando Actualizacion...
 color 0B
 
 set "LOGDIR=%~dp0Logs"
 set "LOGFILE=%LOGDIR%\Registro.log"
+set "TARGET_EXE=%~dp0AegisPhoenixSuite.exe"
 if not exist "%LOGDIR%" mkdir "%LOGDIR%" >NUL 2>&1
 
 echo [%date% %time:~0,8%] [ACTION] - UPDATER CMD: Proceso de instalacion iniciado. Version destino: v$remoteVersionStr.>>"%LOGFILE%"
-echo [%date% %time:~0,8%] [INFO] - UPDATER CMD: Ruta de instalacion: %~dp0>>"%LOGFILE%"
 
 echo.
 echo =========================================================
@@ -501,34 +1054,33 @@ echo [%date% %time:~0,8%] [ACTION] - UPDATER CMD: Esperando cierre del proceso o
 
 set /a "WAIT_COUNT=0"
 :WAIT_PARENT_PROCESS
-tasklist /FI "PID eq $updaterParentPid" /NH 2^>NUL | findstr /R /C:"[ ]$updaterParentPid[ ]" >NUL
+tasklist /FI "PID eq $updaterParentPid" /NH 2>NUL | findstr /R /C:"[ ]$updaterParentPid[ ]" >NUL
 if errorlevel 1 goto PARENT_RELEASED
 
 set /a "WAIT_COUNT+=1"
-if !WAIT_COUNT! GEQ 30 (
+if %WAIT_COUNT% GEQ 30 (
     echo [%date% %time:~0,8%] [WARN] - UPDATER CMD: El proceso PID $updaterParentPid sigue activo tras 30 segundos. Se continuara con la actualizacion.>>"%LOGFILE%"
     goto PARENT_RELEASED
 )
 
-rem Pausa aproximada de 1 segundo sin depender de un timeout fijo global.
 ping 127.0.0.1 -n 2 >NUL
 goto WAIT_PARENT_PROCESS
 
 :PARENT_RELEASED
-echo [%date% %time:~0,8%] [INFO] - UPDATER CMD: Archivos liberados tras !WAIT_COUNT! segundo(s) de espera.>>"%LOGFILE%"
+echo [%date% %time:~0,8%] [INFO] - UPDATER CMD: Archivos liberados tras %WAIT_COUNT% segundo(s) de espera.>>"%LOGFILE%"
 
 echo Instalando nuevos archivos...
 echo [%date% %time:~0,8%] [ACTION] - UPDATER CMD: Copiando archivos nuevos sobre la instalacion.>>"%LOGFILE%"
-xcopy /Y /E /H /C /I "%~dp0update_extracted\Aegis-Phoenix-Suite-main\*" "%~dp0" >NUL 2>&1
-set "XCOPY_EXIT=!ERRORLEVEL!"
+xcopy /Y /E /H /I "%~dp0update_extracted\Aegis-Phoenix-Suite-main\*" "%~dp0" >NUL 2>&1
+set "XCOPY_EXIT=%ERRORLEVEL%"
 
-if not "!XCOPY_EXIT!"=="0" (
-    echo [%date% %time:~0,8%] [ERROR] - UPDATER CMD: XCOPY fallo. Codigo de salida: !XCOPY_EXIT!. Los temporales se conservaran para diagnostico.>>"%LOGFILE%"
+if not "%XCOPY_EXIT%"=="0" (
+    echo [%date% %time:~0,8%] [ERROR] - UPDATER CMD: XCOPY fallo. Codigo de salida: %XCOPY_EXIT%. Los temporales se conservaran para diagnostico.>>"%LOGFILE%"
     echo.
-    echo [ERROR] No se pudo aplicar la actualizacion. Codigo XCOPY: !XCOPY_EXIT!
+    echo [ERROR] No se pudo aplicar la actualizacion. Codigo XCOPY: %XCOPY_EXIT%
     echo Revisa Logs\Registro.log para mas detalles.
     timeout /t 8 /nobreak >NUL
-    exit /b !XCOPY_EXIT!
+    exit /b %XCOPY_EXIT%
 )
 
 echo [%date% %time:~0,8%] [INFO] - UPDATER CMD: Archivos de la nueva version copiados correctamente.>>"%LOGFILE%"
@@ -542,26 +1094,26 @@ del /F /Q "%~dp0update.zip" 2>NUL
 if errorlevel 1 echo [%date% %time:~0,8%] [WARN] - UPDATER CMD: No se pudo eliminar update.zip.>>"%LOGFILE%"
 
 echo Reiniciando aplicacion...
-if not exist "$exePath" (
-    echo [%date% %time:~0,8%] [ERROR] - UPDATER CMD: No se encontro el ejecutable '$exePath' despues de aplicar la actualizacion.>>"%LOGFILE%"
+if not exist "%TARGET_EXE%" (
+    echo [%date% %time:~0,8%] [ERROR] - UPDATER CMD: No se encontro "%TARGET_EXE%" despues de aplicar la actualizacion.>>"%LOGFILE%"
     echo [ERROR] No se encontro AegisPhoenixSuite.exe.
     timeout /t 8 /nobreak >NUL
     exit /b 10
 )
 
 echo [%date% %time:~0,8%] [ACTION] - UPDATER CMD: Reiniciando AegisPhoenixSuite.exe.>>"%LOGFILE%"
-start "" "$exePath"
-set "START_EXIT=!ERRORLEVEL!"
-if not "!START_EXIT!"=="0" (
-    echo [%date% %time:~0,8%] [ERROR] - UPDATER CMD: No se pudo reiniciar la aplicacion. Codigo: !START_EXIT!.>>"%LOGFILE%"
-    exit /b !START_EXIT!
+start "" "%TARGET_EXE%"
+set "START_EXIT=%ERRORLEVEL%"
+if not "%START_EXIT%"=="0" (
+    echo [%date% %time:~0,8%] [ERROR] - UPDATER CMD: No se pudo reiniciar la aplicacion. Codigo: %START_EXIT%.>>"%LOGFILE%"
+    exit /b %START_EXIT%
 )
 
 echo [%date% %time:~0,8%] [INFO] - UPDATER CMD: Actualizacion a v$remoteVersionStr aplicada correctamente.>>"%LOGFILE%"
-del "%~f0"
+(goto) 2>nul & del /F /Q "%~f0"
 "@
 
-        [System.IO.File]::WriteAllText($batPath, $batContent, [System.Text.Encoding]::ASCII)
+        [System.IO.File]::WriteAllText($batPath, $batContent, (New-Object System.Text.UTF8Encoding($false)))
         if (-not (Test-Path -LiteralPath $batPath -PathType Leaf)) {
             throw "No se pudo generar '$batPath'."
         }
@@ -571,8 +1123,9 @@ del "%~f0"
         Write-Log -LogLevel ACTION -Message "UPDATER: Lanzando ApplyUpdate.cmd y cerrando la sesion actual para liberar archivos."
         Start-Sleep -Seconds 2
 
-        Start-Process -FilePath "cmd.exe" -ArgumentList "/c `"$batPath`"" -ErrorAction Stop | Out-Null
+        Start-Process -FilePath "cmd.exe" -ArgumentList "/c `"`"$batPath`"`"" -ErrorAction Stop | Out-Null
         Write-Log -LogLevel INFO -Message "UPDATER: ApplyUpdate.cmd iniciado correctamente. El registro continuara desde el proceso CMD."
+        Release-SingleInstanceMutex
         exit
     }
     catch {
@@ -582,6 +1135,16 @@ del "%~f0"
 
         Write-Host "`n  [ERROR] Fallo la actualizacion: $errorMessage" -ForegroundColor Red
         Write-Log -LogLevel ERROR -Message "UPDATER: Fallo durante la preparacion de la actualizacion. Error: $errorMessage. Tipo: $errorType. Linea: $errorLine."
+
+        if ($batPath -and (Test-Path -LiteralPath $batPath)) {
+            try {
+                Remove-Item -LiteralPath $batPath -Force -ErrorAction Stop
+                Write-Log -LogLevel ACTION -Message "UPDATER: Instalador temporal eliminado tras el error: '$batPath'."
+            }
+            catch {
+                Write-Log -LogLevel WARN -Message "UPDATER: No se pudo eliminar '$batPath' despues del error. Motivo: $($_.Exception.Message)"
+            }
+        }
 
         if ($tempZip -and (Test-Path -LiteralPath $tempZip)) {
             try {
@@ -607,389 +1170,148 @@ del "%~f0"
     }
 }
 
-Write-Log -LogLevel INFO -Message "================================================="
-Write-Log -LogLevel INFO -Message "Aegis Phoenix Suite v$($script:Version) iniciado en modo Administrador."
-
-# --- CARGA DE CATALOGOS EXTERNOS ---
-Write-Host "Cargando catalogos..."
-try {
-    . "$PSScriptRoot\Catalogos\Ajustes.ps1"
-    . "$PSScriptRoot\Catalogos\Servicios.ps1"
-	. "$PSScriptRoot\Catalogos\Bloatware.ps1"
-    . "$PSScriptRoot\Catalogos\EventSolutions.ps1"
-}
-catch {
-    Write-Error "Error critico: No se pudieron cargar los archivos de catalogo."
-    Write-Error "Asegurate de que 'Ajustes.ps1', 'Servicios.ps1', 'Bloatware.ps1' y 'EventSolutions.ps1' existen en la subcarpeta 'Catalogos'."
-    Read-Host "Presiona Enter para salir."
-    exit
-}
-
-# --- CARGA DE MODULOS FUNCIONALES (MISMO DIRECTORIO) ---
-$script:ModulosFallidos = New-Object System.Collections.Generic.List[string]
-$modulosDisponibles = @(Get-ChildItem -Path $PSScriptRoot -Filter "Modulo-*.ps1" -File -ErrorAction SilentlyContinue | Sort-Object Name)
-
-if ($modulosDisponibles.Count -eq 0) {
-    Write-Log -LogLevel WARN -Message "No se encontraron archivos Modulo-*.ps1 en '$PSScriptRoot'."
-}
-
-# --- Deteccion de posibles duplicados ---
-$nombresBase = @($modulosDisponibles | ForEach-Object { $_.BaseName })
-$modulosOmitidos = New-Object System.Collections.Generic.List[string]
-$modulosACargar = New-Object System.Collections.Generic.List[System.IO.FileInfo]
-
-foreach ($modulo in $modulosDisponibles) {
-    $esDuplicadoConParentesis = $modulo.BaseName -match '^(?<base>Modulo-.+?)\s*\(\d+\)$'
-    $esDuplicadoConSufijo = $false
-    if (-not $esDuplicadoConParentesis -and $modulo.BaseName -match '^(?<base>Modulo-.+?)[_\-\s]*(?<num>\d+)$') {
-        $baseSinSufijo = $matches['base']
-        if ($baseSinSufijo -in $nombresBase) { $esDuplicadoConSufijo = $true }
-    }
-
-    if ($esDuplicadoConParentesis -or $esDuplicadoConSufijo) {
-        Write-Log -LogLevel WARN -Message "Posible duplicado omitido: '$($modulo.Name)' (coincide con otro modulo base)."
-        [void]$modulosOmitidos.Add($modulo.Name)
-        continue
-    }
-    [void]$modulosACargar.Add($modulo)
-}
-
-$modulosCargados = 0
-
-foreach ($modulo in $modulosACargar) {
-    try {
-        . $modulo.FullName
-        $modulosCargados++
-    }
-    catch {
-        Write-Log -LogLevel ERROR -Message "Fallo al cargar '$($modulo.Name)': $($_.Exception.Message) (Linea $($_.InvocationInfo.ScriptLineNumber))"
-        [void]$script:ModulosFallidos.Add($modulo.Name)
-    }
-}
-
-Write-Log -LogLevel INFO -Message "Modulos funcionales: $modulosCargados cargados | $($script:ModulosFallidos.Count) fallidos | $($modulosOmitidos.Count) omitidos."
-
-if ($modulosOmitidos.Count -gt 0) {
-    Write-Host "`n[ADVERTENCIA] Se omitieron $($modulosOmitidos.Count) archivo(s) por parecer copias duplicadas:" -ForegroundColor Yellow
-    foreach ($nombreOmitido in $modulosOmitidos) { Write-Host "  - $nombreOmitido" -ForegroundColor Yellow }
-    Write-Host "Revisa cual es la version correcta y elimina las demas manualmente.`n" -ForegroundColor Yellow
-    Start-Sleep -Seconds 2
-}
-
-if ($script:ModulosFallidos.Count -gt 0) {
-    Write-Host "`n[ADVERTENCIA] $($script:ModulosFallidos.Count) modulo(s) no se cargaron correctamente:" -ForegroundColor Yellow
-    foreach ($nombreModulo in $script:ModulosFallidos) { Write-Host "  - $nombreModulo" -ForegroundColor Yellow }
-    Write-Host "Revisa Registro.log para mas detalles. Las opciones de esos modulos no estaran disponibles.`n" -ForegroundColor Yellow
-    Start-Sleep -Seconds 2
-}
-
-try {
-    foreach ($moduleName in $requiredModules) {
-        $modulePath = Join-Path -Path $PSScriptRoot -ChildPath $moduleName
-        if (-not (Test-Path -LiteralPath $modulePath -PathType Leaf)) {
-            throw "No se encontro el modulo requerido: $moduleName"
-        }
-        . $modulePath
-    }
-}
-catch {
-    Write-Error "Error critico al cargar los modulos funcionales: $($_.Exception.Message)"
-    Read-Host "Presiona Enter para salir."
-    exit
-}
-
-# --- Verificacion de Privilegios de Administrador ---
-if (-NOT ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    Write-Warning "Este script necesita ser ejecutado como Administrador."
-    Write-Host "Por favor, cierra esta ventana, haz clic derecho en el archivo del script y selecciona 'Ejecutar como Administrador'."
-    Read-Host "Presiona Enter para salir."
-    exit
-}
-
-# Consultar actualizaciones solo despues de validar archivos locales y
-# privilegios. La instalacion siempre requiere confirmacion explicita.
-Invoke-FullRepoUpdater
-
-# --- NUEVA FUNCIoN AUXILIAR PARA AJUSTAR TEXTO (WORD WRAP) ---
-function Format-WrappedText {
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory=$true)]
-        [string]$Text,
-
-        [Parameter(Mandatory=$true)]
-        [int]$Indent,
-
-        [Parameter(Mandatory=$true)]
-        [int]$MaxWidth
-    )
-
-    # Calculamos el ancho real disponible para el texto, restando la sangria.
-    $wrapWidth = $MaxWidth - $Indent
-    if ($wrapWidth -le 0) { $wrapWidth = 1 } # Evitar un ancho negativo o cero
-
-    $words = $Text -split '\s+'
-    $lines = [System.Collections.Generic.List[string]]::new()
-    $currentLine = ""
-
-    foreach ($word in $words) {
-        # Si la linea actual esta vacia, simplemente añadimos la palabra.
-        if ($currentLine.Length -eq 0) {
-            $currentLine = $word
-        }
-        # Si añadir la siguiente palabra (con un espacio) excede el limite...
-        elseif (($currentLine.Length + $word.Length + 1) -gt $wrapWidth) {
-            # ...guardamos la linea actual y empezamos una nueva con la palabra actual.
-            $lines.Add($currentLine)
-            $currentLine = $word
-        }
-        # Si no excede el limite, añadimos la palabra a la linea actual.
-        else {
-            $currentLine += " " + $word
-        }
-    }
-    # Añadimos la ultima linea que se estaba construyendo.
-    if ($currentLine) {
-        $lines.Add($currentLine)
-    }
-
-    # Creamos el bloque de texto final con la sangria aplicada a cada linea.
-    $indentation = " " * $Indent
-    return $lines | ForEach-Object { "$indentation$_" }
-}
-
 # --- FUNCIONES DE ACCION (Las herramientas que hacen el trabajo) ---
 function Show-AdminMenu {
-    $adminChoice = ''
-    do {
-		Write-Log -LogLevel INFO -Message "Usuario entro al Modulo de Administracion de Sistema."
+    Write-Log -LogLevel INFO -Message "Usuario entro al Modulo de Administracion de Sistema."
+    $adminItems = @(
+        @{ Value='TASKS'; Label='Tareas programadas de terceros'; Hint='Revisa las tareas que otros programas han registrado en Windows.' }
+        @{ Value='PROFILE'; Label='Reubicar carpetas de usuario'; Hint='Mueve carpetas como Documentos o Escritorio a otra ubicación.' }
+        @{ Value='WIFI'; Label='Perfiles Wi-Fi guardados'; Hint='Consulta y administra las redes inalámbricas guardadas en el equipo.' }
+        @{ Type='Blank' }
+        @{ Value='EVENTS'; Label='Respaldar y borrar registros de eventos'; Hint='Exporta cada registro antes de borrar sus eventos.'; Color='Yellow' }
+    )
+    $lastIdx = 0
+    while ($true) {
         Clear-Host
-        Write-Host "=======================================================" -ForegroundColor Cyan
-        Write-Host "            Modulo de Administracion de Sistema        " -ForegroundColor Cyan
-        Write-Host "=======================================================" -ForegroundColor Cyan
+        Write-AegisMenuHeading -Title 'Administración del sistema' -Parent 'Configuración del equipo'
         Write-Host ""
-        Write-Host "   [1] Limpiar Registros de Eventos de Windows"
-        Write-Host "       (Elimina eventos de Aplicacion, Seguridad, Sistema, etc.)" -ForegroundColor Gray
-        Write-Host ""
-        Write-Host "   [2] Gestionar Tareas Programadas de Terceros"
-        Write-Host "       (Activa o desactiva tareas que no son de Microsoft)" -ForegroundColor Gray
-        Write-Host ""
-		Write-Host "   [3] Reubicar Carpetas de Usuario (GUI)" -ForegroundColor Yellow
-        Write-Host "       (Mueve tus carpetas personales a otra unidad o ubicacion)" -ForegroundColor Gray
-        Write-Host ""
-		Write-Host "   [4] Gestor de Claves Wi-Fi (Ver/Backup/Restore)" -ForegroundColor Cyan
-		Write-Host ""
-        Write-Host "   [V] Volver al menu anterior" -ForegroundColor Red
-        Write-Host ""
-        
-        $adminChoice = Read-Host "Selecciona una opcion"
-        
-        switch ($adminChoice.ToUpper()) {
-            '1' {
-                if ((Read-Host "`nADVERTENCIA: Esto eliminara permanentemente los registros de eventos. Estas seguro? (S/N)").ToUpper() -eq 'S') {
-                    
+
+        $adminChoice = [string](Show-AegisConsoleMenu -Items $adminItems -Panel -AllowBack -BackValue 'BACK' -DefaultIndex $lastIdx)
+
+        switch ($adminChoice) {
+            'EVENTS' {
+                $lastIdx = 3
+                $confirmRaw = Read-Host "`nADVERTENCIA: Esto eliminara permanentemente los registros de eventos. Estas seguro? (S/N)"
+                if ($null -ne $confirmRaw -and $confirmRaw.Trim().ToUpperInvariant() -in @('S', 'SI', 'SÍ', 'Y', 'YES')) {
                     $targetLogs = @("Application", "Security", "System", "Setup")
                     $eventBackupRoot = Join-Path (Split-Path -Parent $PSScriptRoot) ("Backup\EventLogs\{0}" -f (Get-Date -Format 'yyyyMMdd_HHmmss'))
-                    New-Item -Path $eventBackupRoot -ItemType Directory -Force -ErrorAction Stop | Out-Null
-                    $journal = New-AegisOperationJournal -Module 'Administracion' -Action 'Limpiar registros de eventos' -Targets $targetLogs -Metadata @{ BackupPath = $eventBackupRoot }
-                    $operationResults = New-Object System.Collections.Generic.List[object]
-                    Write-Host ""
+                    $journal = $null
+                    try {
+                        New-Item -Path $eventBackupRoot -ItemType Directory -Force -ErrorAction Stop | Out-Null
+                        $journal = New-AegisOperationJournal -Module 'Administracion' -Action 'Limpiar registros de eventos' -Targets $targetLogs -Metadata @{ BackupPath = $eventBackupRoot }
+                        $operationResults = New-Object System.Collections.Generic.List[object]
+                        Write-Host ""
 
-                    foreach ($logName in $targetLogs) {
-                        $logExists = Get-WinEvent -ListLog $logName -ErrorAction SilentlyContinue
+                        foreach ($logName in $targetLogs) {
+                            $logExists = Get-WinEvent -ListLog $logName -ErrorAction SilentlyContinue
 
-                        if ($logExists) {
-                            Write-Host "[+] Intentando limpiar el registro '$logName'..." -ForegroundColor Gray
-                            try {
-                                $backupPath = Join-Path $eventBackupRoot "$logName.evtx"
-                                Invoke-AegisNativeProcess -FilePath 'wevtutil.exe' -ArgumentList @('export-log',$logName,$backupPath,'/ow:true') -TimeoutSeconds 300 -ValidExitCodes @(0) | Out-Null
-                                Invoke-AegisNativeProcess -FilePath 'wevtutil.exe' -ArgumentList @('clear-log',$logName) -TimeoutSeconds 300 -ValidExitCodes @(0) | Out-Null
-                                Write-Host "[OK] Registro '$logName' respaldado y limpiado exitosamente." -ForegroundColor Green
-                                Write-Log -LogLevel ACTION -Message "Registro de eventos '$logName' respaldado en '$backupPath' y limpiado por el usuario."
-                                $operationResults.Add([PSCustomObject]@{ Log=$logName; Status='Completed'; Backup=$backupPath })
+                            if ($logExists) {
+                                Write-Host "[+] Intentando limpiar el registro '$logName'..." -ForegroundColor Gray
+                                try {
+                                    $backupPath = Join-Path $eventBackupRoot "$logName.evtx"
+                                    Invoke-AegisNativeProcess -FilePath 'wevtutil.exe' -ArgumentList @('export-log',$logName,$backupPath,'/ow:true') -TimeoutSeconds 300 -ValidExitCodes @(0) | Out-Null
+                                    Invoke-AegisNativeProcess -FilePath 'wevtutil.exe' -ArgumentList @('clear-log',$logName) -TimeoutSeconds 300 -ValidExitCodes @(0) | Out-Null
+                                    Write-Host "[OK] Registro '$logName' respaldado y limpiado exitosamente." -ForegroundColor Green
+                                    Write-Log -LogLevel ACTION -Message "Registro de eventos '$logName' respaldado en '$backupPath' y limpiado por el usuario."
+                                    $operationResults.Add([PSCustomObject]@{ Log=$logName; Status='Completed'; Backup=$backupPath })
+                                }
+                                catch {
+                                    Write-Warning "No se pudo limpiar el registro '$logName'. Error: $($_.Exception.Message)"
+                                    Write-Log -LogLevel WARN -Message "Fallo al limpiar el registro '$logName'. Motivo: $($_.Exception.Message)"
+                                    $operationResults.Add([PSCustomObject]@{ Log=$logName; Status='Failed'; Error=$_.Exception.Message })
+                                }
                             }
-                            catch {
-                                Write-Warning "No se pudo limpiar el registro '$logName'. Error: $($_.Exception.Message)"
-                                Write-Log -LogLevel WARN -Message "Fallo al limpiar el registro '$logName'. Motivo: $($_.Exception.Message)"
-                                $operationResults.Add([PSCustomObject]@{ Log=$logName; Status='Failed'; Error=$_.Exception.Message })
+                            else {
+                                Write-Host "[INFO] Registro '$logName' no encontrado en este sistema. Omitido." -ForegroundColor Yellow
+                                $operationResults.Add([PSCustomObject]@{ Log=$logName; Status='NotFound' })
                             }
                         }
-                        else {
-                            Write-Host "[INFO] Registro '$logName' no encontrado en este sistema. Omitido." -ForegroundColor Yellow
-                            $operationResults.Add([PSCustomObject]@{ Log=$logName; Status='NotFound' })
-                        }
+                        $failedCount = @($operationResults | Where-Object { $_.Status -eq 'Failed' }).Count
+                        $journalStatus = if ($failedCount -eq 0) { 'Completed' } elseif ($failedCount -lt $targetLogs.Count) { 'Partial' } else { 'Failed' }
+                        Complete-AegisOperationJournal -Journal $journal -Status $journalStatus -Results $operationResults.ToArray() | Out-Null
+                    } catch {
+                        if ($journal) { Complete-AegisOperationJournal -Journal $journal -Status 'Failed' -Results @($_.Exception.Message) | Out-Null }
+                        Write-Error "No se pudo completar la limpieza de registros de eventos: $($_.Exception.Message)"
+                        Write-Log -LogLevel ERROR -Message "ADMIN: Fallo al limpiar registros de eventos: $($_.Exception.Message)"
                     }
-                    $failedCount = @($operationResults | Where-Object { $_.Status -eq 'Failed' }).Count
-                    $journalStatus = if ($failedCount -eq 0) { 'Completed' } elseif ($failedCount -lt $targetLogs.Count) { 'Partial' } else { 'Failed' }
-                    Complete-AegisOperationJournal -Journal $journal -Status $journalStatus -Results $operationResults.ToArray() | Out-Null
+                    Read-Host "`nPresiona Enter para continuar..." | Out-Null
                 }
             }
-            '2' { Show-ScheduledTasks }
-			'3' { Show-UserProfileRelocationDialog }
-			'4' { Show-WifiManager }
-            'V' { continue }
-            default {
-                Write-Host "[ERROR] Opcion no valida." -ForegroundColor Red
-            }
+            'TASKS'   { $lastIdx = 0; Show-ScheduledTasks }
+            'PROFILE' { $lastIdx = 1; Show-UserProfileRelocationDialog }
+            'WIFI'    { $lastIdx = 2; Show-WifiManager }
+            'BACK'    { return }
         }
-    } while ($adminChoice.ToUpper() -ne 'V')
+    }
 }
 
-function Show-OptimizationMenu {
-	Write-Log -LogLevel INFO -Message "Usuario entro al Modulo de Optimizacion y Limpieza."
-    $optimChoice = ''
-	do { 
-        Clear-Host
-        Write-Host "=======================================================" -ForegroundColor Cyan
-        Write-Host "            Modulo de Optimizacion y Limpieza          " -ForegroundColor Cyan
-        Write-Host "=======================================================" -ForegroundColor Cyan
-        Write-Host ""
-        Write-Host "   [1] Gestor de Servicios No Esenciales de Windows"
-        Write-Host "       (Activa, desactiva o restaura servicios de forma segura)" -ForegroundColor Gray
-        Write-Host ""
-        Write-Host "   [2] Optimizar Servicios de Programas Instalados"
-        Write-Host "       (Activa o desactiva servicios de tus aplicaciones)" -ForegroundColor Gray
-        Write-Host ""
-        Write-Host "   [3] Modulo de Limpieza Profunda"
-        Write-Host "       (Libera espacio en disco eliminando archivos basura)" -ForegroundColor Gray
-        Write-Host ""
-        Write-Host "   [4] Eliminar Apps Preinstaladas"
-        Write-Host "       (Detecta y te permite elegir que bloatware quitar)" -ForegroundColor Gray
-        Write-Host ""
-        Write-Host "   [5] Gestionar Programas de Inicio"
-        Write-Host "       (Controla que aplicaciones arrancan con Windows)" -ForegroundColor Gray
-        Write-Host ""
-        Write-Host "-------------------------------------------------------"
-        Write-Host ""
-        Write-Host "   [V] Volver al menu principal" -ForegroundColor Red
-        Write-Host ""
-        
-        $optimChoice = Read-Host "Selecciona una opcion"
-        
-        switch ($optimChoice.ToUpper()) {
-            '1' { Manage-SystemServices }
-            '2' { Manage-ThirdPartyServices }
-            '3' { Show-CleaningMenu }
-            '4' { Show-BloatwareMenu }
-            '5' { Manage-StartupApps }
-            'V' { continue }
-            default {
-                Write-Host "[ERROR] Opcion no valida." -ForegroundColor Red
-                Read-Host 
-            }
-		} 
-	} while ($optimChoice.ToUpper() -ne 'V')
+# El orden del catálogo define tanto la pantalla de inicio como sus destinos.
+function Get-AegisNavigationSections {
+    @(
+        @{ Value='DIAG'; Label='Diagnóstico e informes'; Hint='Inventario, eventos, energía y red'; LastIndex=0; Items=@(
+            @{ Value='Show-InventoryMenu'; Label='Inventario del equipo'; Hint='Hardware, VRAM, antivirus y software' }
+            @{ Value='Show-EventLogAnalyzerMenu'; Label='Analizar eventos de Windows'; Hint='Errores, alertas y reportes' }
+            @{ Value='Generate-SystemReport'; Label='Informes de energía y batería'; Hint='Genera informes de batería, consumo de energía y suspensión.' }
+            @{ Value='Show-NetworkDiagnosticsMenu'; Label='Diagnosticar y reparar la red'; Hint='Prueba la conexión y revisa las opciones para reparar la red.' }
+        ) }
+        @{ Value='MAINT'; Label='Mantenimiento y limpieza'; Hint='Reparación, discos y cachés'; LastIndex=0; Items=@(
+            @{ Type='Header'; Text='  Reparación'; Color='Cyan' }
+            @{ Value='Repair-SystemFiles'; Label='Reparar archivos de Windows'; Hint='DISM, SFC y CHKDSK' }
+            @{ Value='Optimize-Drives'; Label='Analizar y optimizar unidades'; Hint='Discos HDD y SSD' }
+            @{ Value='Rebuild-SearchIndex'; Label='Reconstruir el índice de búsqueda'; Hint='Vuelve a indexar los archivos para actualizar los resultados de búsqueda.' }
+            @{ Type='Blank' }
+            @{ Type='Header'; Text='  Limpieza'; Color='Cyan' }
+            @{ Value='Show-CleaningMenu'; Label='Liberar espacio en disco'; Hint='Temporales y archivos residuales' }
+            @{ Value='Clear-SystemCaches'; Label='Limpiar cachés de Windows'; Hint='Elige qué cachés limpiar: DNS, ARP, iconos, Tienda, fuentes o SSL.' }
+            @{ Value='Clean-BrowserCaches'; Label='Limpiar cachés de navegadores'; Hint='Cierra los navegadores y borra sus archivos de caché tras tu confirmación.' }
+            @{ Value='Clear-RAMCache'; Label='Purgar RAM en espera (experimental)'; Hint='Solicita a Windows que libere las páginas de memoria en espera.' }
+        ) }
+        @{ Value='APPS'; Label='Aplicaciones y servicios'; Hint='Instalación, inicio y servicios'; LastIndex=0; Items=@(
+            @{ Value='Show-SoftwareMenu'; Label='Instalar y actualizar software'; Hint='Descargar UniGetUI o instalarla con Winget' }
+            @{ Value='Manage-StartupApps'; Label='Programas de inicio'; Hint='Revisa qué aplicaciones se ejecutan al iniciar sesión.' }
+            @{ Value='Show-BloatwareMenu'; Label='Revisar aplicaciones preinstaladas'; Hint='Selecciona las aplicaciones preinstaladas que quieres quitar.' }
+            @{ Type='Blank' }
+            @{ Type='Header'; Text='  Servicios'; Color='Cyan' }
+            @{ Value='Manage-SystemServices'; Label='Servicios de Windows'; Hint='Revisa los servicios del sistema y sus opciones de inicio.' }
+            @{ Value='Manage-ThirdPartyServices'; Label='Servicios de aplicaciones'; Hint='Revisa los servicios instalados por programas de terceros.' }
+        ) }
+        @{ Value='CONFIG'; Label='Configuración del equipo'; Hint='Ajustes, controladores y administración'; LastIndex=0; Items=@(
+            @{ Value='Show-TweakManagerMenu'; Label='Ajustes de Windows'; Hint='Interfaz, privacidad y rendimiento' }
+            @{ Value='Show-DriverMenu'; Label='Administrar controladores'; Hint='Consulta, exporta o restaura los controladores del equipo.' }
+            @{ Value='Show-AdminMenu'; Label='Administración del sistema'; Hint='Tareas, perfiles y registros' }
+        ) }
+        @{ Value='BACKUPS'; Label='Respaldos y recuperación'; Hint='Archivos y puntos de restauración'; LastIndex=0; Items=@(
+            @{ Value='Show-UserDataBackupMenu'; Label='Respaldar archivos de usuario'; Hint='Copia y verificación' }
+            @{ Value='Create-RestorePoint'; Label='Crear punto de restauración'; Hint='Configuración de Windows' }
+        ) }
+    )
 }
 
-function Show-MaintenanceMenu {
-	Write-Log -LogLevel INFO -Message "Usuario entro al Modulo de Mantenimiento y Reparacion."
-    $maintChoice = ''
-	do { 
+function Show-AegisSectionMenu {
+    param([Parameter(Mandatory=$true)][hashtable]$Section)
+    $tools = @($Section.Items | Where-Object { $_.Value })
+    $items = $Section.Items
+    $notice = ''
+    while ($true) {
         Clear-Host
-        Write-Host "=======================================================" -ForegroundColor Cyan
-        Write-Host "           Modulo de Mantenimiento y Reparacion        " -ForegroundColor Cyan
-        Write-Host "=======================================================" -ForegroundColor Cyan
-        Write-Host ""
-        Write-Host "   [1] Verificar y Reparar Archivos del Sistema (SFC/DISM)"
-        Write-Host "       (Soluciona errores de sistema, cuelgues y pantallas azules)" -ForegroundColor Gray
-        Write-Host ""
-        Write-Host "   [2] Limpiar Caches de Sistema (DNS, Tienda, etc.)"
-        Write-Host "       (Resuelve problemas de conexion a internet y de la Tienda Windows)" -ForegroundColor Gray
-        Write-Host ""
-        Write-Host "   [3] Optimizar Unidades (Desfragmentar/TRIM)"
-        Write-Host "       (Mejora la velocidad de lectura y la vida util de tus discos)" -ForegroundColor Gray
-        Write-Host ""
-        Write-Host "   [4] Generar Reporte de Salud del Sistema (Energia)"
-        Write-Host "       (Diagnostica problemas de bateria y consumo de energia)" -ForegroundColor Gray
-        Write-Host ""
-        Write-Host "   [5] Purgar Memoria RAM en Cache (Standby List)" -ForegroundColor Yellow
-        Write-Host "       (Libera la memoria 'En espera'. Para usos muy especificos)" -ForegroundColor Gray
-        Write-Host ""
-        Write-Host "   [6] Diagnostico y Reparacion de Red"
-        Write-Host "       (Soluciona problemas de conectividad a internet)" -ForegroundColor Gray
-        Write-Host ""
-		Write-Host "   [7] Reconstruir Indice de Busqueda (Search Index)" -ForegroundColor Cyan
-        Write-Host "       (Soluciona busquedas lentas, incompletas o que no encuentran archivos)" -ForegroundColor Gray
-		Write-Host ""
-		Write-Host "   [8] Limpieza Profunda de Cache de Navegadores" -ForegroundColor Yellow
-        Write-Host "       (Chrome, Edge, Firefox, Brave, Opera)" -ForegroundColor Gray
-        Write-Host "-------------------------------------------------------"
-        Write-Host ""
-        Write-Host "   [V] Volver al menu principal" -ForegroundColor Red
-        Write-Host ""
-        
-        $maintChoice = Read-Host "Selecciona una opcion"
-        
-        switch ($maintChoice.ToUpper()) {
-            '1' { Repair-SystemFiles }
-            '2' { Clear-SystemCaches }
-            '3' { Optimize-Drives }
-            '4' { Generate-SystemReport }
-            '5' { Clear-RAMCache }
-            '6' { Show-NetworkDiagnosticsMenu }
-            '7' { Rebuild-SearchIndex }
-			'8' { Clean-BrowserCaches }
-			'V' { continue }
-            default {
-                Write-Host "[ERROR] Opcion no valida." -ForegroundColor Red
-                Start-Sleep -Seconds 1
-            }
-        } 
-    } while ($maintChoice.ToUpper() -ne 'V')
-}
-
-function Show-AdvancedMenu {
-	Write-Log -LogLevel INFO -Message "Usuario entro al Modulo de Herramientas Avanzadas."
-    $advChoice = ''
-    do { 
-        Clear-Host
-        Write-Host "=======================================================" -ForegroundColor Cyan
-        Write-Host "                 Herramientas Avanzadas                " -ForegroundColor Cyan
-        Write-Host "=======================================================" -ForegroundColor Cyan
-        Write-Host ""
-        Write-Host "   [1] Gestor de Ajustes del Sistema (Tweaks, Seguridad, UI, Privacidad)"
-        Write-Host "       (Activa y desactiva individualmente ajustes para optimizar tu sistema)" -ForegroundColor Gray
-        Write-Host ""
-        Write-Host "   [2] Inventario y Reportes del Sistema"
-        Write-Host "       (Genera un informe detallado del hardware y software de tu PC)" -ForegroundColor Gray
-        Write-Host ""
-        Write-Host "   [3] Gestion de Drivers (Backup/Listar/Eliminar)"
-        Write-Host "       (Crea una copia de seguridad de tus drivers, esencial para reinstalar Windows)" -ForegroundColor Gray
-        Write-Host ""
-        Write-Host "   [4] Gestion de Software (Multi-Motor)"
-        Write-Host "       (Actualiza e instala todas tus aplicaciones con Winget o Chocolatey)" -ForegroundColor Gray
-        Write-Host ""
-        Write-Host "   [5] Administracion de Sistema"
-        Write-Host "       (Limpia logs, gestiona tareas y reubica carpetas de usuario)" -ForegroundColor Gray
-		Write-Host ""
-        Write-Host "   [6] Analizador Rapido de Registros de Eventos"
-        Write-Host "       (Encuentra errores criticos del sistema y aplicaciones)" -ForegroundColor Gray
-		Write-Host ""
-        Write-Host "   [7] Herramienta de Respaldo de Datos de Usuario (Robocopy)"
-        Write-Host "       (Crea copias de seguridad de tus archivos personales)" -ForegroundColor Gray
-        Write-Host ""
-        Write-Host "-------------------------------------------------------"
-        Write-Host ""
-        Write-Host "   [V] Volver al menu principal" -ForegroundColor Red
-		Write-Host ""
-        
-        $advChoice = Read-Host "Selecciona una opcion"
-        
-        switch ($advChoice.ToUpper()) {
-            '1' { Show-TweakManagerMenu }
-            '2' { Show-InventoryMenu }
-            '3' { Show-DriverMenu }
-            '4' { Show-SoftwareMenu }
-            '5' { Show-AdminMenu }
-			'6' { Show-EventLogAnalyzerMenu }
-			'7' { Show-UserDataBackupMenu }
-            'V' { continue }
-            default {
-                Write-Host "[ERROR] Opcion no valida." -ForegroundColor Red
-                Read-Host
-            }
+        Write-AegisMenuHeading -Title $Section.Label
+        if ($notice) {
+            Write-AegisWrappedHost $notice -ForegroundColor Yellow -Indent 2
+            $notice = ''
         }
-    } while ($advChoice.ToUpper() -ne 'V')
+        $choice = Show-AegisConsoleMenu -Items $items -AllowBack -DefaultIndex $Section.LastIndex -Panel
+        $tool = $tools | Where-Object { $_.Value -eq $choice } | Select-Object -First 1
+        if (-not $tool) { return }
+        $Section.LastIndex = [array]::IndexOf($tools, $tool)
+        Write-Log -LogLevel INFO -Message "MENU: $($Section.Label) > $($tool.Label)"
+        $handler = Get-Item -LiteralPath "Function:\$($tool.Value)" -ErrorAction SilentlyContinue
+        if (-not $handler) {
+            $notice = "La herramienta «$($tool.Label)» no se cargó. Comprueba la carpeta Script y revisa Logs\Registro.log."
+            Write-Log -LogLevel WARN -Message "MENU: Función no disponible '$($tool.Value)'."
+            continue
+        }
+        & $handler
+    }
 }
 
 # ===================================================================
@@ -999,16 +1321,16 @@ function Invoke-MainMenuLoop {
     # Variable de estado para mensajes de retroalimentacion (Feedback Loop)
     $statusMessage = ""
     $statusColor = "Gray"
-    
+
     # --- PRE-CALCULO DE INFORMACION ---
     $cachedSystemInfo = try {
         $reg = Get-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion" -ErrorAction Stop
-        
+
         # 1. Determinar Nombre Comercial (El registro miente en Win11 por compatibilidad)
         $build = [int]$reg.CurrentBuild
         $osName = if ($build -ge 22000) { "Windows 11" } else { "Windows 10" }
-        
-        # 2. Limpiar Edición
+
+        # 2. Limpiar Edicion
         $edition = $reg.EditionID `
             -replace "Professional", "Pro" `
             -replace "Core", "Home" `
@@ -1023,145 +1345,274 @@ function Invoke-MainMenuLoop {
             -replace "Starter", "Strt" `
             -replace "Cloud", "SE" `
             -replace "IoT", "IoT"
-        
-        # 3. Versión de Visualización (23H2, 22H2, etc.)
+
+        # 3. Version de Visualizacion (23H2, 22H2, etc.)
         $displayVer = if ($reg.DisplayVersion) { $reg.DisplayVersion } else { $reg.ReleaseId }
-        
+
         # 4. Arquitectura (Desde variable de entorno = 0ms)
         $arch = $env:PROCESSOR_ARCHITECTURE -replace "AMD64", "x64" -replace "x86", "x32"
-        
+
         # String Final
         "$osName $edition $displayVer ($arch) - Build $build.$($reg.UBR)"
-    } catch { 
-        "Windows (Detectando...)" 
+    } catch {
+        "Versión de Windows no disponible"
     }
-    
-    # Bucle infinito controlado
+
+    $sections = @(Get-AegisNavigationSections)
+    $utilities = @(
+        @{ Value='LOGS'; Label='Registro de actividad'; Hint='Abre el archivo de registro de las operaciones de Aegis.'; Color='Gray' }
+        @{ Value='ABOUT'; Label='Acerca de Aegis'; Hint='Consulta la versión de la suite y los datos del desarrollador.'; Color='Gray' }
+        @{ Value='EXIT'; Label='Salir'; Hint='Cierra Aegis Phoenix Suite.'; Color='Gray' }
+    )
+    $mainItems = @(@{ Type='Header'; Text='  Herramientas'; Color='Cyan' }) + $sections +
+        @(@{ Type='Blank' }, @{ Type='Header'; Text='  Suite'; Color='Cyan' }) + $utilities
+    $options = $sections + $utilities
+    $lastIdx = 0
+
     while ($true) {
-		Clear-Host
-
-        # --- ENCABEZADO UNIFICADO ---
-        $consoleWidth = $Host.UI.RawUI.WindowSize.Width
-        $line = "=" * $consoleWidth
-        
-        Write-Host $line -ForegroundColor Cyan
-        
-        # Titulo centrado
-        $title = "Aegis Phoenix Suite v$($script:Version) by SOFTMAXTER"
-        $padding = [math]::Max(0, [int](($consoleWidth - $title.Length) / 2))
-        Write-Host (" " * $padding + $title) -ForegroundColor Cyan
-        
-        # Metadata L1: Usuario y Equipo
-        $metaInfo1 = "Usuario: $env:USERNAME | Equipo: $env:COMPUTERNAME | Privilegios: Admin"
-        $paddingMeta1 = [math]::Max(0, [int](($consoleWidth - $metaInfo1.Length) / 2))
-        Write-Host (" " * $paddingMeta1 + $metaInfo1) -ForegroundColor Gray
-
-        # Metadata L2: Sistema Exacto (Cacheado)
-        $paddingMeta2 = [math]::Max(0, [int](($consoleWidth - $cachedSystemInfo.Length) / 2))
-        Write-Host (" " * $paddingMeta2 + $cachedSystemInfo) -ForegroundColor Gray
-        
-        Write-Host $line -ForegroundColor Cyan
-        Write-Host ""
-        Write-Host "   [1] Crear Punto de Restauracion" -ForegroundColor White
-        Write-Host "       (Snapshot de seguridad del sistema)" -ForegroundColor Gray
-        Write-Host ""
-        Write-Host "--- MODULOS OPERATIVOS ---" -ForegroundColor Cyan
-        Write-Host "   [2] Optimizacion y Limpieza" -ForegroundColor Green
-        Write-Host "       (Servicios, Bloatware, Disco, Inicio)" -ForegroundColor Gray
-        Write-Host ""
-        Write-Host "   [3] Mantenimiento y Reparacion" -ForegroundColor Green
-        Write-Host "       (SFC, DISM, Red, Caches, Drivers)" -ForegroundColor Gray
-        Write-Host ""
-        Write-Host "   [4] Herramientas Avanzadas" -ForegroundColor Yellow
-        Write-Host "       (Ajustes/Tweaks, Inventario, Software)" -ForegroundColor Gray
-        Write-Host ""
-        Write-Host "-------------------------------------------------------" -ForegroundColor DarkGray
-        Write-Host "   [L] Ver Logs   [H] Ayuda/Info   [S] Salir" -ForegroundColor Gray
-        Write-Host ""
-
-        # --- AREA DE MENSAJES DE ESTADO (FEEDBACK) ---
-        if (-not [string]::IsNullOrWhiteSpace($statusMessage)) {
-            Write-Host "   ESTADO: $statusMessage" -ForegroundColor $statusColor
-            $statusMessage = ""
-            $statusColor = "Gray"
-        } else {
-            Write-Host ""
+        Clear-Host
+        $account = @($env:COMPUTERNAME, $env:USERNAME, 'Administrador') | Where-Object { $_ }
+        Write-AegisMenuHeading -Title 'Inicio' -Context @(($account -join '  ·  '), $cachedSystemInfo)
+        if ($statusMessage) {
+            Write-AegisWrappedHost $statusMessage -ForegroundColor $statusColor -Indent 2
+            $statusMessage = ''
         }
-        
-        # --- CAPTURA DE ENTRADA ---
-        $selection = Read-Host "   > Selecciona una opcion"
-        
-        # --- VALIDACIoN Y LOGICA ---
-        switch ($selection.Trim().ToUpper()) {
-            '1' { 
-                Create-RestorePoint 
-                $statusMessage = "Ultima accion: Punto de restauracion finalizado."; $statusColor = "Green"
-            }
-            '2' { 
-                Show-OptimizationMenu 
-                $statusMessage = "Regresando del menu de Optimizacion."; $statusColor = "Cyan"
-            }
-            '3' { 
-                Show-MaintenanceMenu 
-                $statusMessage = "Regresando del menu de Mantenimiento."; $statusColor = "Cyan"
-            }
-            '4' { 
-                Show-AdvancedMenu 
-                $statusMessage = "Regresando del menu Avanzado."; $statusColor = "Cyan"
-            }
-            'L' {
-                $logFile = Join-Path (Split-Path -Parent $PSScriptRoot) "Logs\Registro.log"
-                if (Test-Path $logFile) {
-                    Start-Process notepad.exe -ArgumentList $logFile
-                    $statusMessage = "Abriendo logs..."; $statusColor = "Green"
+        $selection = Show-AegisConsoleMenu -Items $mainItems -DefaultIndex $lastIdx -Panel -AllowBack -BackValue 'EXIT' -FooterText '  ↑ ↓  Mover   ·   Enter  Abrir   ·   Esc  Salir'
+        $option = $options | Where-Object { $_.Value -eq $selection } | Select-Object -First 1
+        if (-not $option -or $selection -eq 'EXIT') { return }
+        $lastIdx = [array]::IndexOf($options, $option)
+        Write-Log -LogLevel INFO -Message "MAIN_MENU: $($option.Label)"
+        switch ($selection) {
+            'LOGS' {
+                $logPathToOpen = if ($script:logFile) { $script:logFile } else {
+                    Join-Path (Split-Path -Parent $PSScriptRoot) 'Logs\Registro.log'
+                }
+                if (Test-Path -LiteralPath $logPathToOpen -PathType Leaf) {
+                    Start-Process notepad.exe -ArgumentList "`"$logPathToOpen`""
+                    $statusMessage = 'Registro de actividad abierto.'
+                    $statusColor = 'Green'
                 } else {
-                    $statusMessage = "Error: El archivo de log aun no existe."; $statusColor = "Red"
+                    $statusMessage = 'Todavía no hay un registro de actividad.'
+                    $statusColor = 'Yellow'
                 }
             }
-            'H' {
-               $msg = "Aegis Phoenix Suite v$($script:Version)`n" +
-                      "Desarrollado por SOFTMAXTER`n`n" +
-                      "Email: softmaxter@hotmail.com`n" +
-                      "Blog: softmaxter.blogspot.com`n`n" +
-                      "Una suite integral para el mantenimiento proactivo de sistemas Windows."
-               
-               [System.Windows.Forms.MessageBox]::Show($msg, "Acerca de", 0, 64)
+            'ABOUT' {
+                $msg = "Aegis Phoenix Suite v$($script:Version)`n" +
+                       "Desarrollado por SOFTMAXTER`n`n" +
+                       "Email: softmaxter@hotmail.com`n" +
+                       "Blog: softmaxter.blogspot.com`n`n" +
+                       "Herramientas de diagnóstico y mantenimiento de Windows."
+                [System.Windows.Forms.MessageBox]::Show($msg, 'Acerca de Aegis', 0, 64) | Out-Null
             }
-            'S' { 
-                Write-Host "`n   Cerrando sesion y limpiando variables temporales..." -ForegroundColor Yellow
-                Start-Sleep -Seconds 1
-                return # Rompe el bucle y la funcion
-            }
-            default {
-                if ([string]::IsNullOrWhiteSpace($selection)) {
-                    $statusMessage = "Por favor, escribe una opcion."; $statusColor = "Yellow"
-                } else {
-                    $statusMessage = "Opcion '$selection' no reconocida. Intenta de nuevo."; $statusColor = "Red"
-                    [System.Console]::Beep(500, 200) 
-                }
-            }
-        }
-        
-        # Registro de telemetria interna
-        if (-not [string]::IsNullOrWhiteSpace($selection)) {
-            Write-Log -LogLevel INFO -Message "MAIN_MENU: Input usuario: '$selection'"
+            default { Show-AegisSectionMenu -Section $option }
         }
     }
 }
 
-# --- PUNTO DE ENTRADA (ENTRY POINT) ---
+# =================================================================
+#  Verificacion de Privilegios de Administrador
+# =================================================================
+if (-NOT ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    Write-Warning "Este script necesita ser ejecutado como Administrador."
+    Write-Host "Por favor, cierra esta ventana, usa AegisPhoenixSuite.exe o selecciona 'Ejecutar como Administrador'."
+    Read-Host "Presiona Enter para salir."
+    exit
+}
+
+# =================================================================
+#  Control de Instancia Unica (Mutex Global)
+# =================================================================
+$Script:SingleInstanceMutexName  = "Global\SOFTMAXTER_AegisPhoenixSuite_SingleInstance"
+$Script:SingleInstanceMutex      = $null
+$Script:SingleInstanceMutexOwned = $false
+
 try {
-    # Configurar titulo de consola
-    $Host.UI.RawUI.WindowTitle = "Aegis Phoenix Suite v$($script:Version) by SOFTMAXTER"
-    
-    # Iniciar el bucle principal
-    Invoke-MainMenuLoop
-    
-    Write-Log -LogLevel INFO -Message "Sesion finalizada correctamente."
+    $Script:SingleInstanceMutex = New-Object -TypeName System.Threading.Mutex -ArgumentList @($false, $Script:SingleInstanceMutexName) -ErrorAction Stop
+    try {
+        $Script:SingleInstanceMutexOwned = $Script:SingleInstanceMutex.WaitOne(0, $false)
+    }
+    catch [System.Threading.AbandonedMutexException] {
+        # Si la sesion previa se cerro forzosamente, el sistema nos transfiere el bloqueo
+        $Script:SingleInstanceMutexOwned = $true
+    }
 }
 catch {
-    Write-Log -LogLevel ERROR -Message "CRASH FATAL EN MENU PRINCIPAL: $_"
-    Write-Error "Ocurrio un error inesperado en el nucleo del script."
-    Write-Error $_
-    Read-Host "Presiona Enter para salir..."
+    $mutexError = $_.Exception.Message
+    Release-SingleInstanceMutex
+    # No cambiar a Local ni continuar sin bloqueo: seria una instancia sin
+    # coordinacion con las que ya adquirieron el mutex global.
+    Write-AegisWrappedHost "`n[ERROR] No se pudo adquirir el bloqueo global de instancia unica." -ForegroundColor Red
+    Write-AegisWrappedHost "El programa no continuara para evitar conflictos en el Registro, servicios y respaldos del sistema." -ForegroundColor Yellow
+    Write-AegisWrappedHost "Detalle: $mutexError" -ForegroundColor Gray
+    Read-Host "Presiona Enter para salir."
+    exit 1
+}
+
+if (-not $Script:SingleInstanceMutexOwned) {
+    # Esta copia no es propietaria; cerrar su handle antes de mostrar el aviso.
+    Release-SingleInstanceMutex
+    try { [System.Console]::Beep(400, 250) } catch {}
+    Write-Host ""
+    Write-Host "  =======================================================" -ForegroundColor Red
+    Write-Host "           !INSTANCIA EN EJECUCION DETECTADA!            " -ForegroundColor Yellow
+    Write-Host "  =======================================================" -ForegroundColor Red
+    Write-Host "  Aegis Phoenix Suite ya se encuentra abierto en otra ventana." -ForegroundColor White
+    Write-Host "  Para evitar conflictos en el Registro, servicios y respaldos" -ForegroundColor Gray
+    Write-Host "  del sistema, no se permiten instancias simultaneas." -ForegroundColor Gray
+    Write-Host ""
+
+    for ($sec = 3; $sec -ge 1; $sec--) {
+        Write-Host "`r  [!] Esta ventana se cerrara automaticamente en $sec segundo(s)... " -NoNewline -ForegroundColor Cyan
+        Start-Sleep -Seconds 1
+    }
+    Write-Host ""
+
+    # Restaurar y traer al frente la ventana activa de Aegis Phoenix Suite al cerrar esta copia
+    try {
+        $winFocusDef = @'
+using System;
+using System.Runtime.InteropServices;
+public static class WinFocusHelper {
+    [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+}
+'@
+        if (-not ([System.Management.Automation.PSTypeName]'WinFocusHelper').Type) {
+            Add-Type -TypeDefinition $winFocusDef -ErrorAction SilentlyContinue | Out-Null
+        }
+        $existingProc = Get-Process -Name "powershell", "pwsh", "WindowsTerminal", "AegisPhoenixSuite" -ErrorAction SilentlyContinue |
+            Where-Object { $_.Id -ne $PID -and $_.MainWindowHandle -ne [IntPtr]::Zero -and $_.MainWindowTitle -like "*Aegis Phoenix Suite*" } |
+            Select-Object -First 1
+        if (-not $existingProc) {
+            # Fallback: si la instancia activa tiene abierto un dialogo modal WinForms, su MainWindowTitle cambia al del modulo
+            $cimMatch = Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe' OR Name = 'pwsh.exe' OR Name = 'AegisPhoenixSuite.exe'" -ErrorAction SilentlyContinue |
+                Where-Object { $_.ProcessId -ne $PID -and ($_.CommandLine -like "*AegisPhoenixSuite.ps1*" -or $_.Name -ieq 'AegisPhoenixSuite.exe') } |
+                Select-Object -First 1
+            if ($cimMatch) {
+                $existingProc = Get-Process -Id $cimMatch.ProcessId -ErrorAction SilentlyContinue |
+                    Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero }
+            }
+        }
+        if ($existingProc) {
+            if ([WinFocusHelper]::IsIconic($existingProc.MainWindowHandle)) {
+                [WinFocusHelper]::ShowWindowAsync($existingProc.MainWindowHandle, 9) | Out-Null
+            }
+            [WinFocusHelper]::SetForegroundWindow($existingProc.MainWindowHandle) | Out-Null
+        }
+    } catch {}
+
+    exit 1
+}
+
+# --- PUNTO DE ENTRADA (ENTRY POINT) BLINDADO ---
+# Cubre tambien las salidas y errores de inicializacion anteriores al menu.
+# El bloque try no crea otro scope: las funciones siguen viendo $Script:.
+try {
+    try { $Host.UI.RawUI.WindowTitle = "Aegis Phoenix Suite v$($script:Version) by SOFTMAXTER" } catch {}
+
+    # =================================================================
+    #  Registro Inicial y Rotacion de Logs
+    # =================================================================
+    [void](Initialize-AegisLogSession -MaxLogSizeMB 5)
+
+    Write-Log -LogLevel INFO -Message "================================================="
+    Write-Log -LogLevel INFO -Message "Aegis Phoenix Suite v$($script:Version) iniciado en modo Administrador."
+
+    # --- CARGA DE CATALOGOS EXTERNOS ---
+    Write-Host "Cargando catalogos..."
+    try {
+        . "$PSScriptRoot\Catalogos\Ajustes.ps1"
+        . "$PSScriptRoot\Catalogos\Servicios.ps1"
+        . "$PSScriptRoot\Catalogos\Bloatware.ps1"
+        . "$PSScriptRoot\Catalogos\EventSolutions.ps1"
+    }
+    catch {
+        Write-Error "Error critico: No se pudieron cargar los archivos de catalogo."
+        Write-Error "Asegurate de que 'Ajustes.ps1', 'Servicios.ps1', 'Bloatware.ps1' y 'EventSolutions.ps1' existen en la subcarpeta 'Catalogos'."
+        Write-Log -LogLevel ERROR -Message "Error critico al cargar catalogos: $($_.Exception.Message)"
+        Read-Host "Presiona Enter para salir."
+        Release-SingleInstanceMutex
+        exit 1
+    }
+
+    # --- CARGA DE MODULOS FUNCIONALES (MISMO DIRECTORIO) ---
+    $script:ModulosFallidos = New-Object System.Collections.Generic.List[string]
+    $modulosDisponibles = @(Get-ChildItem -Path $PSScriptRoot -Filter "Modulo-*.ps1" -File -ErrorAction SilentlyContinue | Sort-Object Name)
+
+    if ($modulosDisponibles.Count -eq 0) {
+        Write-Log -LogLevel WARN -Message "No se encontraron archivos Modulo-*.ps1 en '$PSScriptRoot'."
+    }
+
+    # --- Deteccion de posibles duplicados ---
+    $nombresBase = @($modulosDisponibles | ForEach-Object { $_.BaseName })
+    $modulosOmitidos = New-Object System.Collections.Generic.List[string]
+    $modulosACargar = New-Object System.Collections.Generic.List[System.IO.FileInfo]
+
+    foreach ($modulo in $modulosDisponibles) {
+        $esDuplicadoConParentesis = $modulo.BaseName -match '^(?<base>Modulo-.+?)\s*\(\d+\)$'
+        $esDuplicadoConSufijo = $false
+        if (-not $esDuplicadoConParentesis -and $modulo.BaseName -match '^(?<base>Modulo-.+?)[_\-\s]*(?<num>\d+)$') {
+            $baseSinSufijo = $matches['base']
+            if ($baseSinSufijo -in $nombresBase) { $esDuplicadoConSufijo = $true }
+        }
+
+        if ($esDuplicadoConParentesis -or $esDuplicadoConSufijo) {
+            Write-Log -LogLevel WARN -Message "Posible duplicado omitido: '$($modulo.Name)' (coincide con otro modulo base)."
+            [void]$modulosOmitidos.Add($modulo.Name)
+            continue
+        }
+        [void]$modulosACargar.Add($modulo)
+    }
+
+    $modulosCargados = 0
+
+    foreach ($modulo in $modulosACargar) {
+        try {
+            . $modulo.FullName
+            $modulosCargados++
+        }
+        catch {
+            Write-Log -LogLevel ERROR -Message "Fallo al cargar '$($modulo.Name)': $($_.Exception.Message) (Linea $($_.InvocationInfo.ScriptLineNumber))"
+            [void]$script:ModulosFallidos.Add($modulo.Name)
+        }
+    }
+
+    Write-Log -LogLevel INFO -Message "Modulos funcionales: $modulosCargados cargados | $($script:ModulosFallidos.Count) fallidos | $($modulosOmitidos.Count) omitidos."
+
+    if ($modulosOmitidos.Count -gt 0) {
+        Write-Host "`n[ADVERTENCIA] Se omitieron $($modulosOmitidos.Count) archivo(s) por parecer copias duplicadas:" -ForegroundColor Yellow
+        foreach ($nombreOmitido in $modulosOmitidos) { Write-Host "  - $nombreOmitido" -ForegroundColor Yellow }
+        Write-Host "Revisa cual es la version correcta y elimina las demas manualmente.`n" -ForegroundColor Yellow
+        Start-Sleep -Seconds 2
+    }
+
+    if ($script:ModulosFallidos.Count -gt 0) {
+        Write-Host "`n[ADVERTENCIA] $($script:ModulosFallidos.Count) modulo(s) no se cargaron correctamente:" -ForegroundColor Yellow
+        foreach ($nombreModulo in $script:ModulosFallidos) { Write-Host "  - $nombreModulo" -ForegroundColor Yellow }
+        Write-Host "Revisa Registro.log para mas detalles. Las opciones de esos modulos no estaran disponibles.`n" -ForegroundColor Yellow
+        Start-Sleep -Seconds 2
+    }
+
+    # Consultar actualizaciones solo despues de validar archivos locales,
+    # privilegios, instancia unica y rotacion de logs.
+    Invoke-FullRepoUpdater
+
+    try {
+        # Iniciar el bucle principal
+        Invoke-MainMenuLoop
+
+        Write-Log -LogLevel INFO -Message "Sesion finalizada correctamente."
+    }
+    catch {
+        Write-Log -LogLevel ERROR -Message "CRASH FATAL EN MENU PRINCIPAL: $_"
+        Write-Error "Ocurrio un error inesperado en el nucleo del script."
+        Write-Error $_
+        Read-Host "Presiona Enter para salir..."
+    }
+}
+finally {
+    # Se ejecuta incluso si falla la carga de catalogos, el updater o el menu principal.
+    # La liberacion es idempotente para las rutas que ya cerraron su handle.
+    Release-SingleInstanceMutex
 }

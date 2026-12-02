@@ -1,10 +1,11 @@
-# =================================================================
+﻿# =================================================================
 #  Modulo-Sistema
 #
 #  CONTENIDO   : Create-RestorePoint, Repair-SystemFiles, Clear-RAMCache, Clear-SystemCaches, Optimize-Drives, Generate-SystemReport, Rebuild-SearchIndex
 #  DEPENDENCIAS DEL NUCLEO (heredadas via dot-source):
 #    - Write-Log                      : registro de eventos en el log de la suite
 #    - Invoke-AegisNativeProcess      : ejecucion controlada de procesos nativos (wevtutil, dism, robocopy, etc.)
+#    - Invoke-ExplorerRestart         : reinicio seguro del Explorador de Windows
 #    - New-AegisOperationJournal      : abre una bitacora de auditoria para una operacion
 #    - Complete-AegisOperationJournal : cierra y guarda la bitacora de una operacion
 #    - $script:Version                : version actual de la suite
@@ -40,12 +41,13 @@
 # ==============================================================================
 
 function Create-RestorePoint {
-    # 1. Verificamos y aseguramos que la Proteccion del Sistema este habilitada en C:
+    # 1. Verificamos y aseguramos que la Proteccion del Sistema este habilitada en la unidad del sistema
+    $sysDrive = if ([string]::IsNullOrWhiteSpace($env:SystemDrive)) { 'C:' } else { $env:SystemDrive }
     try {
-        Write-Host "[INFO] Verificando el estado de la Proteccion del Sistema en la unidad C:..." -ForegroundColor Gray
-        Enable-ComputerRestore -Drive "$env:SystemDrive\" -ErrorAction Stop
+        Write-Host "[INFO] Verificando el estado de la Proteccion del Sistema en la unidad $sysDrive..." -ForegroundColor Gray
+        Enable-ComputerRestore -Drive "$sysDrive\" -ErrorAction Stop
     } catch {
-        Write-Error "No se pudo habilitar la Proteccion del Sistema en la unidad C:. Esta funcion es necesaria para crear puntos de restauracion."
+        Write-Error "No se pudo habilitar la Proteccion del Sistema en la unidad $sysDrive. Esta funcion es necesaria para crear puntos de restauracion."
         Write-Error "Por favor, habilitala manualmente desde 'Propiedades del Sistema > Proteccion del Sistema'. Error: $($_.Exception.Message)"
         Read-Host "`nOcurrio un error. Presiona Enter para continuar..."
         return
@@ -59,7 +61,6 @@ function Create-RestorePoint {
         return
     }
 
-    # CORRECCION AQUI: La propiedad correcta es .StartType, no .StartupType
     $originalStartupType = $vssService.StartType
     $originalStatus = $vssService.Status
     
@@ -72,38 +73,44 @@ function Create-RestorePoint {
         if ($originalStartupType -eq 'Disabled') {
             $serviceNeedsChange = $true
             Write-Host "[INFO] El servicio VSS esta deshabilitado. Habilitandolo temporalmente..." -ForegroundColor Gray
-            Set-Service -Name VSS -StartupType Manual
+            Set-Service -Name VSS -StartupType Manual -ErrorAction Stop
         }
         
-        if ((Get-Service VSS).Status -eq 'Stopped') {
+        if ((Get-Service -Name VSS -ErrorAction Stop).Status -eq 'Stopped') {
             $serviceNeedsChange = $true
             Write-Host "[INFO] Iniciando el servicio VSS..." -ForegroundColor Gray
             Start-Service -Name VSS -ErrorAction Stop
         }
 
-        # 3. Creamos el punto de restauracion
+        # 3. Creamos el punto de restauracion (capturando advertencias como el limite de 24h de Windows)
         Write-Host "[+] Creando punto de restauracion. Esto puede tardar unos minutos..." -ForegroundColor Yellow
-        Checkpoint-Computer -Description "Aegis Phoenix Suite v$($script:Version)" -RestorePointType "MODIFY_SETTINGS" -ErrorAction Stop
+        $restoreWarnings = $null
+        Checkpoint-Computer -Description "Aegis Phoenix Suite v$($script:Version)" -RestorePointType "MODIFY_SETTINGS" -WarningVariable restoreWarnings -ErrorAction Stop
         
-        Write-Host "[OK] Punto de restauracion creado exitosamente." -ForegroundColor Green
-        Write-Log -LogLevel ACTION -Message "SISTEMA: Se creo un punto de restauracion."
+        if (@($restoreWarnings).Count -gt 0) {
+            $warnText = (@($restoreWarnings) | ForEach-Object { [string]$_ }) -join ' | '
+            Write-Warning "Windows omitio o limito la creacion del punto de restauracion (frecuencia maxima de 24 horas o politica del sistema): $warnText"
+            Write-Log -LogLevel WARN -Message "SISTEMA: Checkpoint-Computer emitio advertencia: $warnText"
+        } else {
+            Write-Host "[OK] Punto de restauracion creado exitosamente." -ForegroundColor Green
+            Write-Log -LogLevel ACTION -Message "SISTEMA: Se creo un punto de restauracion."
+        }
 
     } catch {
         Write-Error "Fallo la creacion del punto de restauracion. Error: $($_.Exception.Message)"
         Write-Log -LogLevel ERROR -Message "SISTEMA: Fallo la creacion del punto de restauracion. Error: $($_.Exception.Message)"
-        Read-Host "`nOcurrio un error. Presiona Enter para continuar..."
     } finally {
         # 4. Restauramos el estado original del servicio
         if ($serviceNeedsChange) {
             Write-Host "[INFO] Restaurando el estado original del servicio VSS..." -ForegroundColor Gray
             
             try {
-                # Solo intentamos restaurar si tenemos un valor valido
                 if ($null -ne $originalStartupType) {
                     Set-Service -Name VSS -StartupType $originalStartupType -ErrorAction SilentlyContinue
                 }
                 
-                if ($originalStatus -eq 'Stopped' -and (Get-Service VSS).Status -eq 'Running') {
+                $vssCurrent = Get-Service -Name VSS -ErrorAction SilentlyContinue
+                if ($originalStatus -eq 'Stopped' -and $vssCurrent -and $vssCurrent.Status -eq 'Running') {
                     Stop-Service -Name VSS -ErrorAction SilentlyContinue
                 }
                 Write-Host "[OK] Estado del servicio VSS restaurado." -ForegroundColor Green
@@ -113,50 +120,11 @@ function Create-RestorePoint {
         }
     }
 
-    Read-Host "`nProceso finalizado. Presiona Enter para volver al menu principal..."
-}
-
-function Invoke-ExplorerRestart {
-    [CmdletBinding(SupportsShouldProcess = $true)]
-    param()
-
-    Write-Host "`n[+] Reiniciando el Explorador de Windows para aplicar los cambios visuales..." -ForegroundColor Yellow
-    Write-Log -LogLevel ACTION -Message "Reiniciando el Explorador de Windows a peticion del usuario."
-
-    if ($PSCmdlet.ShouldProcess("explorer.exe", "Reiniciar")) {
-        try {
-            # Obtener todos los procesos del Explorador (puede haber mas de uno)
-            $explorerProcesses = Get-Process -Name explorer -ErrorAction Stop
-            
-            # Detener los procesos
-            $explorerProcesses | Stop-Process -Force
-            Write-Host "   - Proceso(s) detenido(s)." -ForegroundColor Gray
-            
-            # CORRECCIoN: Esperar a que terminen uno por uno de forma segura
-            foreach ($proc in $explorerProcesses) {
-                try { 
-                    $proc.WaitForExit() 
-                } catch { 
-                    # Si el proceso ya no existe, ignoramos el error
-                }
-            }
-            
-            # Iniciar un nuevo proceso del explorador
-            Start-Process "explorer.exe"
-            Write-Host "   - Proceso iniciado." -ForegroundColor Gray
-            Write-Host "[OK] El Explorador de Windows se ha reiniciado." -ForegroundColor Green
-        }
-        catch {
-            Write-Error "No se pudo reiniciar el Explorador de Windows. Es posible que deba reiniciar la sesion manualmente. Error: $($_.Exception.Message)"
-            Write-Log -LogLevel ERROR -Message "Fallo el reinicio del Explorador de Windows. Motivo: $($_.Exception.Message)"
-            # Intento de emergencia para iniciar explorer por si se quedo detenido
-            Start-Process "explorer.exe" -ErrorAction SilentlyContinue
-        }
-    }
+    Read-Host "`nProceso finalizado. Presiona Enter para volver a Respaldos y recuperación..."
 }
 
 # =========================================================================================
-# MODULO DE GESTION DE SERVICIOS DE SISTEMA INECESARIOS
+# MODULO DE REPARACION DE IMAGEN Y ARCHIVOS DEL SISTEMA
 # =========================================================================================
 
 function Get-AegisOnlineImageHealth {
@@ -241,9 +209,7 @@ function Get-AegisSfcOutcome {
 
 function Repair-SystemFiles {
     Clear-Host
-    Write-Host "=======================================================" -ForegroundColor Cyan
-    Write-Host "      Verificacion y Reparacion de Archivos de Sistema " -ForegroundColor Cyan
-    Write-Host "=======================================================" -ForegroundColor Cyan
+    Write-AegisMenuHeading -Title 'Reparar archivos de Windows' -Parent 'Mantenimiento y limpieza'
     Write-Host ""
     Write-Host "Esta utilidad ejecutara secuencialmente:" -ForegroundColor Yellow
     Write-Host "   1. DISM ScanHealth    (Diagnostico de imagen)"
@@ -254,14 +220,14 @@ function Repair-SystemFiles {
     Write-Host "   [TIEMPO ESTIMADO]: 15 a 45 minutos." -ForegroundColor Gray
     Write-Host "   [ADVERTENCIA]: El sistema puede ir lento durante el proceso." -ForegroundColor Red
     Write-Host ""
-    Write-Host "   [C] CONTINUAR con la reparacion" -ForegroundColor Green
-    Write-Host "   [V] VOLVER al menu anterior" -ForegroundColor Red
-    Write-Host ""
 
-    $choice = Read-Host "Elige una opcion"
+    $repairItems = @(
+        @{ Value = 'CONTINUE'; Label = 'Continuar con la reparacion'; Color = 'Green' }
+    )
+    $choice = [string](Show-AegisConsoleMenu -Items $repairItems -AllowBack -BackValue 'BACK')
 
-    # --- 1. Salida Rapida (Logica de Inventory) ---
-    if ($choice.ToUpper() -ne 'C') {
+    # --- 1. Salida Rapida ---
+    if ($choice -ne 'CONTINUE') {
         return
     }
 
@@ -458,9 +424,11 @@ function Repair-SystemFiles {
             if ($offerOfflineRepair) {
                 $scheduleChoice = Read-Host "¿Deseas programar la comprobacion y reparacion NTFS para el siguiente arranque? (S/N)"
                 if ($scheduleChoice.ToUpperInvariant() -eq 'S') {
+                    # Marcar el volumen como sucio y habilitar su comprobacion al arranque para que autochk realmente se ejecute
+                    Invoke-AegisNativeProcess -FilePath 'fsutil.exe' -ArgumentList @('dirty', 'set', $env:SystemDrive) -TimeoutSeconds 60 | Out-Null
                     Invoke-AegisNativeProcess -FilePath 'chkntfs.exe' -ArgumentList @('/C', $env:SystemDrive) -TimeoutSeconds 60 | Out-Null
-                    Write-Host "[OK] Comprobacion programada para el siguiente arranque." -ForegroundColor Green
-                    Write-Log -LogLevel ACTION -Message "REPAIR: Se programo comprobacion de $env:SystemDrive con chkntfs /C."
+                    Write-Host "[OK] Comprobacion NTFS programada para el siguiente arranque (dirty bit establecido + chkntfs /C)." -ForegroundColor Green
+                    Write-Log -LogLevel ACTION -Message "REPAIR: Se programo comprobacion de $env:SystemDrive con fsutil dirty set y chkntfs /C."
                     $chkdskScheduled = $true
                 } else {
                     Write-Warning "La reparacion pendiente no fue programada."
@@ -665,49 +633,37 @@ function Clear-RAMCache {
 function Clear-SystemCaches {
     Write-Log -LogLevel INFO -Message "CACHES: Usuario entro al menu de caches del sistema."
 
+    $cacheItems = @(
+        @{ Value = 'DNS';   Label = 'Limpiar Cache DNS (Resolucion de Nombres)'; Color = 'White'; Details = @("       (Soluciona 'No se puede acceder al sitio web')"); SpaceAfter = $true }
+        @{ Value = 'ARP';   Label = 'Limpiar Cache ARP (Tablas de Ruta Local)'; Color = 'White'; Details = @('       (Soluciona conflictos de IP y problemas de LAN)'); SpaceAfter = $true }
+        @{ Value = 'ICONS'; Label = 'Reconstruir Cache de Iconos y Miniaturas'; Color = 'White'; Details = @('       (Repara iconos blancos o corruptos. Reinicia Explorer)'); SpaceAfter = $true }
+        @{ Value = 'STORE'; Label = 'Limpiar Cache de la Tienda (Microsoft Store)'; Color = 'White'; Details = @('       (Soluciona errores de descarga/actualizacion de apps)'); SpaceAfter = $true }
+        @{ Value = 'FONTS'; Label = 'Limpiar Cache de Fuentes (Font Cache)'; Color = 'White'; Details = @('       (Soluciona texto corrupto o fuentes que no cargan)'); SpaceAfter = $true }
+        @{ Value = 'SSL';   Label = 'Limpiar Cache de Certificados SSL (Cryptnet)'; Color = 'White'; Details = @('       (Soluciona errores de seguridad en navegadores)'); SpaceAfter = $true }
+        @{ Type = 'Separator'; Text = '-------------------------------------------------------'; Color = 'DarkGray' }
+        @{ Value = 'ALL';   Label = 'Ejecutar TODO (Limpieza Completa)'; Color = 'Yellow' }
+    )
+    $lastIdx = 0
+
     while ($true) {
         Clear-Host
-        Write-Host "=======================================================" -ForegroundColor Cyan
-        Write-Host "           Centro de Mantenimiento de Caches           " -ForegroundColor Cyan
-        Write-Host "=======================================================" -ForegroundColor Cyan
-        Write-Host ""
-        Write-Host "   [1] Limpiar Cache DNS (Resolucion de Nombres)"
-        Write-Host "       (Soluciona 'No se puede acceder al sitio web')" -ForegroundColor Gray
-        Write-Host ""
-        Write-Host "   [2] Limpiar Cache ARP (Tablas de Ruta Local)"
-        Write-Host "       (Soluciona conflictos de IP y problemas de LAN)" -ForegroundColor Gray
-        Write-Host ""
-        Write-Host "   [3] Reconstruir Cache de Iconos y Miniaturas"
-        Write-Host "       (Repara iconos blancos o corruptos. Reinicia Explorer)" -ForegroundColor Gray
-        Write-Host ""
-        Write-Host "   [4] Limpiar Cache de la Tienda (Microsoft Store)"
-        Write-Host "       (Soluciona errores de descarga/actualizacion de apps)" -ForegroundColor Gray
-        Write-Host ""
-        Write-Host "   [5] Limpiar Cache de Fuentes (Font Cache)"
-        Write-Host "       (Soluciona texto corrupto o fuentes que no cargan)" -ForegroundColor Gray
-        Write-Host ""
-        Write-Host "   [6] Limpiar Cache de Certificados SSL (Cryptnet)"
-        Write-Host "       (Soluciona errores de seguridad en navegadores)" -ForegroundColor Gray
-        Write-Host ""
-        Write-Host "-------------------------------------------------------" -ForegroundColor DarkGray
-        Write-Host "   [A] EJECUTAR TODO (Limpieza Completa)" -ForegroundColor Yellow
-        Write-Host "   [V] Volver al menu anterior" -ForegroundColor Red
+        Write-AegisMenuHeading -Title 'Limpiar cachés de Windows' -Parent 'Mantenimiento y limpieza'
         Write-Host ""
 
-        $choice = Read-Host "   Selecciona una opcion"
-        
-        if ($choice.ToUpper() -eq 'V') { return }
+        $choice = [string](Show-AegisConsoleMenu -Items $cacheItems -AllowBack -BackValue 'BACK' -DefaultIndex $lastIdx)
+
+        if ($choice -eq 'BACK') { return }
 
         # --- LOGICA DE SELECCION ---
         $tasks = @()
-        switch ($choice.ToUpper()) {
-            '1' { $tasks += "DNS" }
-            '2' { $tasks += "ARP" }
-            '3' { $tasks += "ICONS" }
-            '4' { $tasks += "STORE" }
-            '5' { $tasks += "FONTS" }
-            '6' { $tasks += "SSL" }
-            'A' { $tasks = @("DNS", "ARP", "SSL", "FONTS", "ICONS", "STORE") }
+        switch ($choice) {
+            'DNS'   { $lastIdx = 0; $tasks += "DNS" }
+            'ARP'   { $lastIdx = 1; $tasks += "ARP" }
+            'ICONS' { $lastIdx = 2; $tasks += "ICONS" }
+            'STORE' { $lastIdx = 3; $tasks += "STORE" }
+            'FONTS' { $lastIdx = 4; $tasks += "FONTS" }
+            'SSL'   { $lastIdx = 5; $tasks += "SSL" }
+            'ALL'   { $lastIdx = 6; $tasks = @("DNS", "ARP", "SSL", "FONTS", "ICONS", "STORE") }
             default { continue }
         }
 
@@ -773,7 +729,7 @@ function Clear-SystemCaches {
                             
                             $svcName = "FontCache"
                             $svc = Get-Service $svcName -ErrorAction SilentlyContinue
-                            $wasRunning = ($svc.Status -eq 'Running')
+                            $wasRunning = ($null -ne $svc -and $svc.Status -eq 'Running')
 
                             # 1. Detener Servicio
                             if ($wasRunning) {
@@ -784,14 +740,17 @@ function Clear-SystemCaches {
                             
                             # 2. Eliminar Archivos
                             $fontCachePath = "$env:SystemRoot\ServiceProfiles\LocalService\AppData\Local\FontCache"
-                            if (Test-Path $fontCachePath) {
-                                $files = Get-ChildItem "$fontCachePath\*.dat" -ErrorAction SilentlyContinue
-                                if ($files) {
-                                    Remove-Item "$fontCachePath\*.dat" -Force -ErrorAction SilentlyContinue
-                                    if (!(Test-Path "$fontCachePath\*.dat")) {
+                            if (Test-Path -LiteralPath $fontCachePath) {
+                                $files = @(Get-ChildItem -LiteralPath $fontCachePath -Filter "*.dat" -File -ErrorAction SilentlyContinue)
+                                if ($files.Count -gt 0) {
+                                    foreach ($f in $files) {
+                                        Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue
+                                    }
+                                    $remaining = @(Get-ChildItem -LiteralPath $fontCachePath -Filter "*.dat" -File -ErrorAction SilentlyContinue)
+                                    if ($remaining.Count -eq 0) {
                                         Write-Host "     * Archivos .dat eliminados." -ForegroundColor Green
                                     } else {
-                                        Write-Host "     * Algunos archivos estaban bloqueados." -ForegroundColor Yellow
+                                        Write-Host "     * Algunos archivos estaban bloqueados ($($remaining.Count) restantes)." -ForegroundColor Yellow
                                     }
                                 } else {
                                     Write-Host "     * No se encontraron archivos de cache." -ForegroundColor Gray
@@ -817,13 +776,13 @@ function Clear-SystemCaches {
                                 $iconPath = "$env:LOCALAPPDATA\Microsoft\Windows\Explorer"
                                 $deletedCount = 0
                                 
-                                # Borrado selectivo
-                                $items = Get-ChildItem -Path $iconPath -Filter "iconcache_*.db" -ErrorAction SilentlyContinue
-                                $items += Get-ChildItem -Path $iconPath -Filter "thumbcache_*.db" -ErrorAction SilentlyContinue
+                                # Borrado selectivo (envuelto en @() para evitar error op_Addition con 1 solo archivo)
+                                $items = @(Get-ChildItem -LiteralPath $iconPath -Filter "iconcache_*.db" -File -ErrorAction SilentlyContinue)
+                                $items += @(Get-ChildItem -LiteralPath $iconPath -Filter "thumbcache_*.db" -File -ErrorAction SilentlyContinue)
                                 
                                 foreach ($item in $items) {
                                     try {
-                                        Remove-Item $item.FullName -Force -ErrorAction Stop
+                                        Remove-Item -LiteralPath $item.FullName -Force -ErrorAction Stop
                                         $deletedCount++
                                     } catch {
                                         Write-Log -LogLevel WARN -Message "CACHES: No se pudo eliminar '$($item.FullName)': $($_.Exception.Message)"
@@ -833,10 +792,13 @@ function Clear-SystemCaches {
                             } catch {
                                 Write-Warning "     No se pudo detener el Explorador o acceder a los archivos."
                             } finally {
-                                # Garantizar que Explorer vuelva
-                                if (-not (Get-Process "explorer" -ErrorAction SilentlyContinue)) {
+                                # Dar breve margen a AutoRestartShell para evitar duplicar explorer.exe
+                                Start-Sleep -Milliseconds 500
+                                if (-not (Get-Process -Name "explorer" -ErrorAction SilentlyContinue)) {
                                     Start-Process "explorer.exe"
                                     Write-Host "     [OK] Explorador reiniciado." -ForegroundColor Green
+                                } else {
+                                    Write-Host "     [OK] Explorador restaurado automaticamente por Windows." -ForegroundColor Green
                                 }
                             }
                         }
@@ -898,9 +860,9 @@ function Optimize-Drives {
         $cleanText = $Text -replace '\0', '' # Elimina bytes nulos que rompen logs
         if ($IsHeader) {
             $separator = "=" * 60
-            "$separator`r`n$cleanText`r`n$separator" | Out-File -FilePath $logFile -Append -Encoding UTF8
+            "$separator`r`n$cleanText`r`n$separator" | Out-File -LiteralPath $logFile -Append -Encoding UTF8
         } else {
-            $cleanText | Out-File -FilePath $logFile -Append -Encoding UTF8
+            $cleanText | Out-File -LiteralPath $logFile -Append -Encoding UTF8
         }
     }
 
@@ -948,17 +910,23 @@ function Optimize-Drives {
         return "Unknown"
     }
 
-	# Estado Global TRIM. El nombre de la propiedad y el valor numerico son
-    # estables aunque el texto descriptivo de fsutil este localizado.
+    # Estado Global TRIM (NTFS). Priorizar la linea NTFS para no confundirse con ReFS en Windows 10/11.
     $trimResult = Invoke-AegisNativeProcess -FilePath 'fsutil.exe' -ArgumentList @('behavior','query','DisableDeleteNotify') -TimeoutSeconds 30 -NoThrow
-    $trimKnown = $trimResult.Succeeded -and $trimResult.StdOut -match 'DisableDeleteNotify\s*=\s*[01]'
-    $isTrimEnabledGlobal = $trimKnown -and $trimResult.StdOut -match 'DisableDeleteNotify\s*=\s*0'
+    $trimMatch = $null
+    if ($trimResult.Succeeded -and $trimResult.StdOut) {
+        $trimMatch = [regex]::Match($trimResult.StdOut, '(?im)NTFS\s+DisableDeleteNotify\s*=\s*([01])')
+        if (-not $trimMatch.Success) {
+            $trimMatch = [regex]::Match($trimResult.StdOut, '(?im)DisableDeleteNotify\s*=\s*([01])')
+        }
+    }
+    $trimKnown = ($null -ne $trimMatch -and $trimMatch.Success)
+    $isTrimEnabledGlobal = ($trimKnown -and $trimMatch.Groups[1].Value -eq '0')
     $trimLabelGlobal = if (-not $trimKnown) { "DESCONOCIDO" } elseif ($isTrimEnabledGlobal) { "ON (Habilitado)" } else { "OFF (Deshabilitado)" }
     $trimColorGlobal = if (-not $trimKnown) { "Yellow" } elseif ($isTrimEnabledGlobal) { "Green" } else { "Red" }
 
     # --- BUCLE PRINCIPAL ---
     while ($true) {
-        $volumes = Get-Volume | Where-Object { $_.DriveType -eq 'Fixed' -and $_.DriveLetter } | Sort-Object DriveLetter
+        $volumes = @(Get-Volume | Where-Object { $_.DriveType -eq 'Fixed' -and $_.DriveLetter } | Sort-Object DriveLetter)
 
         if ($volumes.Count -eq 0) {
             Write-Warning "No se detectaron unidades fijas."
@@ -1008,17 +976,16 @@ function Optimize-Drives {
         }
 
         Clear-Host
-        Write-Host "=======================================================" -ForegroundColor Cyan
-        Write-Host "           Optimizacion de Almacenamiento              " -ForegroundColor Cyan
-        Write-Host "=======================================================" -ForegroundColor Cyan
+        Write-AegisMenuHeading -Title 'Analizar y optimizar unidades' -Parent 'Mantenimiento y limpieza'
         Write-Host "   Estado Global TRIM (OS): $trimLabelGlobal" -ForegroundColor $trimColorGlobal
         Write-Host "   Archivo de Log: $logFileName" -ForegroundColor Gray
         Write-Host ""
-        
-        $fmt = "{0,-4} | {1,-3} | {2,-12} | {3,-8} | {4,-10} | {5,-10} | {6,-10} | {7,-8} | {8}"
-        Write-Host ($fmt -f "Num", "Ltr", "Etiqueta", "Tipo", "Total (GB)", "Libre (GB)", "Integridad", "TRIM", "BitLocker") -ForegroundColor DarkGray
-        Write-Host ("-" * 115) -ForegroundColor DarkGray
 
+        $fmt = "{0,-3} | {1,-12} | {2,-8} | {3,-10} | {4,-10} | {5,-10} | {6,-8} | {7}"
+        Write-Host ("   " + ($fmt -f "Ltr", "Etiqueta", "Tipo", "Total (GB)", "Libre (GB)", "Integridad", "TRIM", "BitLocker")) -ForegroundColor DarkGray
+        Write-Host ("-" * 105) -ForegroundColor DarkGray
+
+        $driveMenuItems = [System.Collections.Generic.List[hashtable]]::new()
         for ($i = 0; $i -lt $driveList.Count; $i++) {
             $d = $driveList[$i]
             $rowColor = "White"
@@ -1028,35 +995,36 @@ function Optimize-Drives {
             elseif ($d.Type -eq 'Virtual') { $rowColor = "Green" }
             elseif ($d.Type -eq 'Tiered') { $rowColor = "Yellow" }
 
-            Write-Host ($fmt -f "[$($i+1)]", $d.Letter, $d.Label.Substring(0, [math]::Min($d.Label.Length, 12)), $d.Type, $d.Total, $d.Free, $d.Integrity, $d.Trim, $d.BLStatus) -ForegroundColor $rowColor
+            $rowText = $fmt -f $d.Letter, $d.Label.Substring(0, [math]::Min($d.Label.Length, 12)), $d.Type, $d.Total, $d.Free, $d.Integrity, $d.Trim, $d.BLStatus
+            $driveMenuItems.Add(@{ Value = "DRV:$i"; Label = $rowText; Color = $rowColor })
         }
-        
-        Write-Host ""
-        Write-Host "   [T] Optimizar TODAS (Lote Completo)" -ForegroundColor Green
-        Write-Host "   [A] Analizar TODAS (Solo Diagnostico)" -ForegroundColor Yellow
-        Write-Host "   [V] Volver al menu anterior" -ForegroundColor Red
-        Write-Host ""
-        
-        $choice = Read-Host "   Selecciona una opcion (Numero de Unidad, T, A, V)"
-        
+        $driveMenuItems.Add(@{ Type = 'Blank' })
+        $driveMenuItems.Add(@{ Value = 'ALL_OPT'; Label = 'Optimizar TODAS (Lote Completo)'; Color = 'Green' })
+        $driveMenuItems.Add(@{ Value = 'ALL_ANA'; Label = 'Analizar TODAS (Solo Diagnostico)'; Color = 'Yellow' })
+
+        $choice = [string](Show-AegisConsoleMenu -Items $driveMenuItems.ToArray() -AllowBack -BackValue 'BACK')
+
         $targets = @()
         $analyzeOnly = $false
-        
-        if ($choice.ToUpper() -eq 'V') { return }
-        elseif ($choice.ToUpper() -eq 'T') { $targets = $driveList }
-        elseif ($choice.ToUpper() -eq 'A') { $analyzeOnly = $true; $targets = $driveList }
-        elseif ($choice -match '^\d+$') {
-            $index = [int]$choice - 1
+
+        if ($choice -eq 'BACK') { return }
+        elseif ($choice -eq 'ALL_OPT') { $targets = $driveList }
+        elseif ($choice -eq 'ALL_ANA') { $analyzeOnly = $true; $targets = $driveList }
+        elseif ($choice -match '^DRV:(\d+)$') {
+            $index = [int]$Matches[1]
             if ($index -ge 0 -and $index -lt $driveList.Count) {
                 $found = $driveList[$index]
                 $targets = @($found)
                 Write-Host ""
-                Write-Host "   Has seleccionado la Unidad ($($found.Letter)):" -ForegroundColor Cyan
-                Write-Host "   [1] OPTIMIZAR (Ejecutar ReTrim/Defrag)" -ForegroundColor Green
-                Write-Host "   [2] ANALIZAR (Ver estado de fragmentacion)" -ForegroundColor Yellow
-                $subChoice = Read-Host "   Que deseas hacer?"
-                if ($subChoice -eq '2') { $analyzeOnly = $true }
-                elseif ($subChoice -ne '1') { continue }
+                Write-Host "   Has seleccionado la Unidad ($($found.Letter):):" -ForegroundColor Cyan
+                Write-Host ""
+                $subItems = @(
+                    @{ Value = 'OPT';  Label = 'Optimizar (Ejecutar ReTrim/Defrag)'; Color = 'Green' }
+                    @{ Value = 'ANA';  Label = 'Analizar (Ver estado de fragmentacion)'; Color = 'Yellow' }
+                )
+                $subChoice = [string](Show-AegisConsoleMenu -Items $subItems -AllowBack -BackValue 'BACK')
+                if ($subChoice -eq 'ANA') { $analyzeOnly = $true }
+                elseif ($subChoice -ne 'OPT') { continue }
             } else { continue }
         } else { continue }
 
@@ -1128,7 +1096,7 @@ function Optimize-Drives {
 
             } catch {
                 $errMsg = $_.Exception.Message
-                if ($errMsg -match "not supported") {
+                if ($errMsg -match "not supported|no.*compatible|no.*admit|no.*soportad") {
                     Write-Dual "   [AVISO] Operacion no soportada por el hardware." -Color Yellow
                 } else {
                     Write-Dual "   [ERROR] $errMsg" -Color Red
@@ -1148,9 +1116,6 @@ function Optimize-Drives {
 function Generate-SystemReport {
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
-
-    # Activar estilos visuales
-    [System.Windows.Forms.Application]::EnableVisualStyles()
 
     # --- 1. CONFIGURACION DEL FORMULARIO ---
     $form = New-Object System.Windows.Forms.Form
@@ -1257,8 +1222,9 @@ function Generate-SystemReport {
     # --- 4. BARRA DE ESTADO ---
     $progressBar = New-Object System.Windows.Forms.ProgressBar
     $progressBar.Location = New-Object System.Drawing.Point(20, 390)
-    $progressBar.Size = New-Object System.Drawing.Size(740, 20)
-    $progressBar.Style = "Blocks" # Estilo sólido para llenado real
+    $progressBar.Size = New-Object System.Drawing.Size(740, 14)
+    $progressBar.Style = "Continuous"
+    $progressBar.Visible = $false
     $form.Controls.Add($progressBar)
 
     $lblStatus = New-Object System.Windows.Forms.Label
@@ -1300,6 +1266,11 @@ function Generate-SystemReport {
     $monitorTimer.Interval = 1000 # Actualizar cada segundo
 
     $monitorTimer.Add_Tick({
+        if ($null -eq $powerState.ActiveProcess) {
+            $monitorTimer.Stop()
+            return
+        }
+
         # Calcular tiempo
         if ($powerState.StartTime) {
             $elapsed = (Get-Date) - $powerState.StartTime
@@ -1309,42 +1280,48 @@ function Generate-SystemReport {
             $secondsRemaining = $powerState.TargetDuration - $secondsElapsed
             if ($secondsRemaining -lt 0) { $secondsRemaining = 0 }
 
-            # Actualizar Barra (Se llena hacia arriba)
-            if ($secondsElapsed -le $progressBar.Maximum) {
-                $progressBar.Value = $secondsElapsed
-            }
+            # Actualizar Barra (Se llena hacia arriba con limite seguro)
+            $progressBar.Value = [Math]::Min($secondsElapsed, $progressBar.Maximum)
 
             # Actualizar Texto (Cuenta Regresiva)
             $lblStatus.Text = "Analizando... Quedan $secondsRemaining segundos."
         }
 
         # Verificar si el proceso sigue vivo
-        if ($null -ne $powerState.ActiveProcess -and -not $powerState.ActiveProcess.HasExited) {
+        $powerState.ActiveProcess.Refresh()
+        if (-not $powerState.ActiveProcess.HasExited) {
             return
         }
 
         # --- EL PROCESO TERMINO ---
         $monitorTimer.Stop()
         $progressBar.Value = $progressBar.Maximum # Llenar barra al 100%
+        $form.Refresh()
         $form.Cursor = [System.Windows.Forms.Cursors]::Default
         
         # Reactivar botones
         $btnEnergy.Enabled = $true; $btnBattery.Enabled = $true; $btnSleep.Enabled = $true
         $btnCancelAnalysis.Enabled = $false
 
+        $exitCode = $powerState.ActiveProcess.ExitCode
+        try { $powerState.ActiveProcess.Dispose() } catch { }
+        $powerState.ActiveProcess = $null
+
         # Analizar resultados
-        if ($powerState.ActiveProcess.ExitCode -eq 0 -and (Test-Path -LiteralPath $powerState.ActiveReportPath)) {
+        if ($exitCode -eq 0 -and (Test-Path -LiteralPath $powerState.ActiveReportPath)) {
             $lblStatus.Text = "Reporte generado con exito."
             $lblStatus.ForeColor = [System.Drawing.Color]::LightGreen
             
             if ([System.Windows.Forms.MessageBox]::Show("Reporte generado exitosamente.`n`nDeseas abrirlo ahora?", "Completado", 'YesNo', 'Information') -eq 'Yes') {
-                Start-Process $powerState.ActiveReportPath
+                Start-Process -FilePath $powerState.ActiveReportPath
             }
         } else {
             $lblStatus.Text = "Fallo al generar el reporte."
             $lblStatus.ForeColor = [System.Drawing.Color]::Salmon
-            [System.Windows.Forms.MessageBox]::Show("El comando fallo.`nAsegurate de ejecutar como Administrador.`nCodigo: $($powerState.ActiveProcess.ExitCode)", "Error", 0, 16)
+            [System.Windows.Forms.MessageBox]::Show("El comando fallo.`nAsegurate de ejecutar como Administrador.`nCodigo: $exitCode", "Error", 0, 16) | Out-Null
         }
+        $progressBar.Visible = $false
+        $progressBar.Value = 0
     })
 
     # --- LOGICA DE INICIO ---
@@ -1388,10 +1365,11 @@ function Generate-SystemReport {
         $lblStatus.ForeColor = [System.Drawing.Color]::Yellow
         
         # Configurar Barra
-        $progressBar.Style = "Blocks"
+        $progressBar.Style = "Continuous"
         $progressBar.Minimum = 0
-        $progressBar.Maximum = $duration
+        $progressBar.Maximum = [Math]::Max(1, $duration)
         $progressBar.Value = 0
+        $progressBar.Visible = $true
         
         # Guardar duración objetivo para la cuenta regresiva
         $powerState.TargetDuration = $duration
@@ -1400,10 +1378,14 @@ function Generate-SystemReport {
         try {
             $powerState.StartTime = Get-Date
             $powerState.ActiveProcess = Start-Process "powercfg.exe" -ArgumentList $cmdArgs -WindowStyle Hidden -PassThru
+            # Forzar lectura del Handle nativo para asegurar que ExitCode sea accesible en PowerShell 5.1
+            [void]$powerState.ActiveProcess.Handle
             $monitorTimer.Start()
         } catch {
             $lblStatus.Text = "Error al iniciar proceso: $_"
             $lblStatus.ForeColor = [System.Drawing.Color]::Red
+            $progressBar.Visible = $false
+            $progressBar.Value = 0
             $form.Cursor = [System.Windows.Forms.Cursors]::Default
             $btnEnergy.Enabled = $true; $btnBattery.Enabled = $true; $btnSleep.Enabled = $true
             $btnCancelAnalysis.Enabled = $false
@@ -1415,25 +1397,41 @@ function Generate-SystemReport {
     $btnBattery.Add_Click({ & $StartAnalysis -Type 'Battery' })
     $btnSleep.Add_Click({ & $StartAnalysis -Type 'Sleep' })
     $btnCancelAnalysis.Add_Click({
+        $monitorTimer.Stop()
         if ($powerState.ActiveProcess -and -not $powerState.ActiveProcess.HasExited) {
             try {
                 Stop-Process -Id $powerState.ActiveProcess.Id -Force -ErrorAction Stop
-                $monitorTimer.Stop()
                 $lblStatus.Text = 'Analisis cancelado por el usuario.'
                 $lblStatus.ForeColor = [System.Drawing.Color]::Orange
             } catch {
                 $lblStatus.Text = "No se pudo cancelar: $($_.Exception.Message)"
             } finally {
+                try { $powerState.ActiveProcess.Dispose() } catch { }
+                $powerState.ActiveProcess = $null
+                $progressBar.Visible = $false
+                $progressBar.Value = 0
+                $form.Cursor = [System.Windows.Forms.Cursors]::Default
                 $btnEnergy.Enabled = $true; $btnBattery.Enabled = $true; $btnSleep.Enabled = $true
                 $btnCancelAnalysis.Enabled = $false
             }
+        } else {
+            $progressBar.Visible = $false
+            $progressBar.Value = 0
+            $form.Cursor = [System.Windows.Forms.Cursors]::Default
+            $btnEnergy.Enabled = $true; $btnBattery.Enabled = $true; $btnSleep.Enabled = $true
+            $btnCancelAnalysis.Enabled = $false
         }
     })
     
     $btnOpenFolder.Add_Click({
         $parentDir = Split-Path -Parent $PSScriptRoot
         $diagDir = Join-Path -Path $parentDir -ChildPath "Diagnosticos"
-        if (Test-Path $diagDir) { Start-Process $diagDir }
+        if (-not (Test-Path -LiteralPath $diagDir)) {
+            try { New-Item -Path $diagDir -ItemType Directory -Force -ErrorAction Stop | Out-Null } catch { }
+        }
+        if (Test-Path -LiteralPath $diagDir) {
+            Start-Process -FilePath 'explorer.exe' -ArgumentList "`"$diagDir`""
+        }
     })
 
     # Limpieza al cerrar
@@ -1443,10 +1441,19 @@ function Generate-SystemReport {
             try { Stop-Process -Id $powerState.ActiveProcess.Id -Force -ErrorAction Stop }
             catch { Write-Log -LogLevel WARN -Message "POWERCFG: No se pudo detener el proceso al cerrar: $($_.Exception.Message)" }
         }
+        if ($null -ne $powerState.ActiveProcess) {
+            try { $powerState.ActiveProcess.Dispose() } catch { }
+            $powerState.ActiveProcess = $null
+        }
     })
 
-    $form.ShowDialog() | Out-Null
-    $form.Dispose()
+    try {
+        Set-AegisWindowTheme -Form $form
+        $form.ShowDialog() | Out-Null
+    } finally {
+        if ($monitorTimer) { $monitorTimer.Dispose() }
+        if ($form) { $form.Dispose() }
+    }
 }
 
 # ===================================================================
@@ -1516,15 +1523,31 @@ function Rebuild-SearchIndex {
         $indexBackupPath = Join-Path $indexBackupRoot ("Windows_" + (Get-Date -Format 'yyyy-MM-dd_HH-mm-ss'))
         $journal = New-AegisOperationJournal -Module 'Sistema' -Action 'RebuildSearchIndex' -Targets @($searchDbPath) -Metadata @{ BackupPath=$indexBackupPath }
 
-        # 3. Mover la base anterior a un respaldo recuperable.
+        # Helper para mover directorios incluso entre volumenes distintos
+        $MoveDirSafe = {
+            param([string]$Src, [string]$Dst)
+            $srcRoot = [System.IO.Path]::GetPathRoot($Src)
+            $dstRoot = [System.IO.Path]::GetPathRoot($Dst)
+            if ($srcRoot -and $dstRoot -and $srcRoot.Equals($dstRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+                Move-Item -LiteralPath $Src -Destination $Dst -Force -ErrorAction Stop
+            } else {
+                Copy-Item -LiteralPath $Src -Destination $Dst -Recurse -Force -ErrorAction Stop
+                if (-not (Test-Path -LiteralPath $Dst -PathType Container)) {
+                    throw "La copia entre volumenes no genero el respaldo esperado en '$Dst'."
+                }
+                Remove-Item -LiteralPath $Src -Recurse -Force -ErrorAction Stop
+            }
+        }
+
+        # 3. Mover la base anterior a un respaldo recuperable (con soporte entre volumenes).
         if (Test-Path -LiteralPath $searchDbPath -PathType Container) {
             Write-Host "   - Respaldando base de datos anterior en: $indexBackupPath" -ForegroundColor Yellow
             try {
-                Move-Item -LiteralPath $searchDbPath -Destination $indexBackupPath -Force -ErrorAction Stop
+                & $MoveDirSafe -Src $searchDbPath -Dst $indexBackupPath
             } catch {
                 Write-Host "     (Archivo bloqueado, reintentando en 2s...)" -ForegroundColor DarkGray
                 Start-Sleep -Seconds 2
-                Move-Item -LiteralPath $searchDbPath -Destination $indexBackupPath -Force -ErrorAction Stop
+                & $MoveDirSafe -Src $searchDbPath -Dst $indexBackupPath
             }
             Write-Log -LogLevel ACTION -Message "MANTENIMIENTO: Base de busqueda respaldada antes de reconstruir."
         } else {
@@ -1538,11 +1561,10 @@ function Rebuild-SearchIndex {
         # 5. Reiniciar el servicio (CON VALIDACION DE ESTADO)
         Write-Host "   - Reiniciando servicio Windows Search..." -ForegroundColor Gray
         
-        # Refrescamos el objeto del servicio para ver su estado actual
         if ($originalStartType -eq 'Disabled') {
-            Write-Warning "El servicio WSearch estaba deshabilitado. Reactivandolo temporalmente para reconstruir el indice..."
-            Set-Service -Name "WSearch" -StartupType Automatic -ErrorAction Stop
-            Write-Log -LogLevel WARN -Message "MANTENIMIENTO: Se reactivo WSearch (estaba Disabled) para reconstruccion."
+            Write-Warning "El servicio WSearch estaba deshabilitado. Se cambiara a Manual para permitir la reconstruccion del indice."
+            Set-Service -Name "WSearch" -StartupType Manual -ErrorAction Stop
+            Write-Log -LogLevel WARN -Message "MANTENIMIENTO: Se reactivo WSearch (estaba Disabled -> Manual) para reconstruccion."
         }
         
         Start-Service -Name "WSearch" -ErrorAction Stop
@@ -1558,37 +1580,52 @@ function Rebuild-SearchIndex {
         Write-Log -LogLevel ERROR -Message "MANTENIMIENTO: Fallo reconstruccion de indice. Error: $($_.Exception.Message)"
         
     } finally {
-        if ($service) {
+        # En caso de fallo, restaurar primero bandera y base de datos mientras WSearch sigue detenido
+        if (-not $completed) {
             try {
-                if (-not $originalWasRunning) {
-                    $currentService = Get-Service -Name "WSearch" -ErrorAction Stop
-                    if ($currentService.Status -eq 'Running') { Stop-Service -Name "WSearch" -Force -ErrorAction Stop }
+                $curSvc = Get-Service -Name "WSearch" -ErrorAction SilentlyContinue
+                if ($curSvc -and $curSvc.Status -eq 'Running') {
+                    Stop-Service -Name "WSearch" -Force -ErrorAction SilentlyContinue
+                    Start-Sleep -Milliseconds 500
                 }
-                $restoreType = switch ($originalStartType) {
-                    'Automatic' { 'Automatic' }
-                    'Manual' { 'Manual' }
-                    'Disabled' { 'Disabled' }
-                    default { 'Manual' }
-                }
-                Set-Service -Name "WSearch" -StartupType $restoreType -ErrorAction Stop
-                if ($originalWasRunning) { Start-Service -Name "WSearch" -ErrorAction Stop }
-            } catch {
-                Write-Warning "No se pudo restaurar completamente el estado original de WSearch: $($_.Exception.Message)"
-                Write-Log -LogLevel ERROR -Message "WSEARCH: Fallo restaurando estado original: $($_.Exception.Message)"
+            } catch { }
+
+            if ($null -ne $setupFlagOriginal) {
+                Set-ItemProperty -Path $regPath -Name "SetupCompletedSuccessfully" -Value $setupFlagOriginal -Type DWord -Force -ErrorAction SilentlyContinue
             }
-        }
-        if (-not $completed -and $null -ne $setupFlagOriginal) {
-            Set-ItemProperty -Path $regPath -Name "SetupCompletedSuccessfully" -Value $setupFlagOriginal -Type DWord -Force -ErrorAction SilentlyContinue
-        }
-        if (-not $completed -and $indexBackupPath -and (Test-Path -LiteralPath $indexBackupPath)) {
-            try {
-                if ($searchDbPath -and (Test-Path -LiteralPath $searchDbPath)) {
-                    Remove-Item -LiteralPath $searchDbPath -Recurse -Force -ErrorAction Stop
+            if ($indexBackupPath -and (Test-Path -LiteralPath $indexBackupPath -PathType Container)) {
+                try {
+                    if ($searchDbPath -and (Test-Path -LiteralPath $searchDbPath)) {
+                        Remove-Item -LiteralPath $searchDbPath -Recurse -Force -ErrorAction Stop
+                    }
+                    $srcRoot = [System.IO.Path]::GetPathRoot($indexBackupPath)
+                    $dstRoot = [System.IO.Path]::GetPathRoot($searchDbPath)
+                    if ($srcRoot -and $dstRoot -and $srcRoot.Equals($dstRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+                        Move-Item -LiteralPath $indexBackupPath -Destination $searchDbPath -Force -ErrorAction Stop
+                    } else {
+                        Copy-Item -LiteralPath $indexBackupPath -Destination $searchDbPath -Recurse -Force -ErrorAction Stop
+                        Remove-Item -LiteralPath $indexBackupPath -Recurse -Force -ErrorAction SilentlyContinue
+                    }
+                    Write-Log -LogLevel ACTION -Message 'WSEARCH: La base anterior fue restaurada tras el fallo.'
+                } catch {
+                    Write-Log -LogLevel ERROR -Message "WSEARCH: No se pudo restaurar la base anterior: $($_.Exception.Message)"
                 }
-                Move-Item -LiteralPath $indexBackupPath -Destination $searchDbPath -Force -ErrorAction Stop
-                Write-Log -LogLevel ACTION -Message 'WSEARCH: La base anterior fue restaurada tras el fallo.'
-            } catch {
-                Write-Log -LogLevel ERROR -Message "WSEARCH: No se pudo restaurar la base anterior: $($_.Exception.Message)"
+            }
+
+            if ($service) {
+                try {
+                    $restoreType = switch ($originalStartType) {
+                        'Automatic' { 'Automatic' }
+                        'Manual' { 'Manual' }
+                        'Disabled' { 'Disabled' }
+                        default { 'Manual' }
+                    }
+                    Set-Service -Name "WSearch" -StartupType $restoreType -ErrorAction Stop
+                    if ($originalWasRunning) { Start-Service -Name "WSearch" -ErrorAction Stop }
+                } catch {
+                    Write-Warning "No se pudo restaurar completamente el estado original de WSearch: $($_.Exception.Message)"
+                    Write-Log -LogLevel ERROR -Message "WSEARCH: Fallo restaurando estado original: $($_.Exception.Message)"
+                }
             }
         }
     }

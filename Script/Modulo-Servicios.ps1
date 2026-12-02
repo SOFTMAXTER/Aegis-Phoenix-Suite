@@ -1,11 +1,15 @@
-# =================================================================
+﻿# =================================================================
 #  Modulo-Servicios
 #
 #  CONTENIDO   : Manage-SystemServices
 #  DEPENDENCIAS DEL NUCLEO (heredadas via dot-source):
-#    - Write-Log                      : registro de eventos en el log de la suite
-#    - New-AegisOperationJournal      : abre una bitacora de auditoria para una operacion
-#    - Complete-AegisOperationJournal : cierra y guarda la bitacora de una operacion
+#    - Write-Log                         : registro de eventos en el log de la suite
+#    - New-AegisOperationJournal         : abre una bitacora de auditoria para una operacion
+#    - Complete-AegisOperationJournal    : cierra y guarda la bitacora de una operacion
+#    - ConvertTo-AegisServiceStartupType : normaliza tipo de inicio de servicio
+#    - Get-AegisServiceSnapshot          : captura estado actual de servicio
+#    - Restore-AegisServiceSnapshot      : revierte estado de servicio tras fallo
+#    - Get-AegisServiceDisableImpact     : evalua impacto de deshabilitar servicio
 #
 #  CARGA       : . "$PSScriptRoot\Modulo-Servicios.ps1"
 #
@@ -36,64 +40,6 @@
 #
 # Please contact softmaxter@hotmail.com for commercial licensing inquiries.
 # ==============================================================================
-
-function ConvertTo-AegisServiceStartupType {
-    param([Parameter(Mandatory=$true)][string]$StartMode)
-    switch ($StartMode.Trim()) {
-        { $_ -in 'Auto', 'Automatic' } { return 'Automatic' }
-        { $_ -in 'Demand', 'Manual' } { return 'Manual' }
-        'Disabled' { return 'Disabled' }
-        default { throw "Tipo de inicio de servicio no compatible: '$StartMode'." }
-    }
-}
-
-
-function Get-AegisServiceSnapshot {
-    param([Parameter(Mandatory=$true)][string]$Name)
-    $escapedName = $Name.Replace("'", "''")
-    $service = Get-CimInstance Win32_Service -Filter "Name='$escapedName'" -ErrorAction Stop
-    $serviceRegPath = "HKLM:\SYSTEM\CurrentControlSet\Services\$Name"
-    $delayed = try { [int](Get-ItemProperty -LiteralPath $serviceRegPath -Name DelayedAutoStart -ErrorAction Stop).DelayedAutoStart } catch { 0 }
-    $serviceController = Get-Service -Name $Name -ErrorAction Stop
-    return [PSCustomObject]@{
-        Name=$Name; StartupType=(ConvertTo-AegisServiceStartupType $service.StartMode)
-        DelayedAutoStart=$delayed; WasRunning=($service.State -eq 'Running')
-        StartName=$service.StartName; PathName=$service.PathName
-        Dependencies=@($serviceController.ServicesDependedOn.Name)
-        Dependents=@($serviceController.DependentServices.Name)
-        CapturedAt=(Get-Date).ToString('o')
-    }
-}
-
-
-function Restore-AegisServiceSnapshot {
-    param([Parameter(Mandatory=$true)]$Snapshot)
-    Set-Service -Name $Snapshot.Name -StartupType (ConvertTo-AegisServiceStartupType $Snapshot.StartupType) -ErrorAction Stop
-    $serviceRegPath = "HKLM:\SYSTEM\CurrentControlSet\Services\$($Snapshot.Name)"
-    if ($Snapshot.StartupType -eq 'Automatic') {
-        Set-ItemProperty -LiteralPath $serviceRegPath -Name DelayedAutoStart -Value ([int]$Snapshot.DelayedAutoStart) -Type DWord -Force -ErrorAction Stop
-    }
-    if ([bool]$Snapshot.WasRunning) {
-        Start-Service -Name $Snapshot.Name -ErrorAction Stop
-    } else {
-        $current = Get-Service -Name $Snapshot.Name -ErrorAction Stop
-        if ($current.Status -eq 'Running') { Stop-Service -Name $Snapshot.Name -Force -ErrorAction Stop }
-    }
-}
-
-
-function Get-AegisServiceDisableImpact {
-    param([Parameter(Mandatory=$true)][string]$Name)
-    $criticalNames = @('RpcSs','DcomLaunch','EventLog','PlugPlay','Power','SamSs','Winmgmt','BFE','MpsSvc','LSM','ProfSvc','Schedule')
-    $controller = Get-Service -Name $Name -ErrorAction Stop
-    $activeDependents = @($controller.DependentServices | Where-Object { $_.Status -eq 'Running' -or $_.StartType -eq 'Automatic' })
-    return [PSCustomObject]@{
-        IsCritical=($Name -in $criticalNames)
-        ActiveDependents=@($activeDependents.Name)
-        Risk=$(if ($Name -in $criticalNames) { 'Blocked' } elseif ($activeDependents.Count -gt 0) { 'High' } else { 'Normal' })
-    }
-}
-
 
 function Manage-SystemServices {
     # Verificar que el catalogo este cargado
@@ -278,68 +224,73 @@ function Manage-SystemServices {
     $btnSelectAll.FlatStyle = "Flat"
     $form.Controls.Add($btnSelectAll)
 
+    $lblStatus = New-Object System.Windows.Forms.Label
+    $lblStatus.Text = "Listo."
+    $lblStatus.Location = New-Object System.Drawing.Point(20, 608)
+    $lblStatus.AutoSize = $true
+    $lblStatus.ForeColor = [System.Drawing.Color]::Yellow
+    $form.Controls.Add($lblStatus)
+
+    $progressBar = New-Object System.Windows.Forms.ProgressBar
+    $progressBar.Location = New-Object System.Drawing.Point(20, 630)
+    $progressBar.Size = New-Object System.Drawing.Size(890, 12)
+    $progressBar.Style = "Continuous"
+    $progressBar.Visible = $false
+    $form.Controls.Add($progressBar)
+
     # --- VARIABLES GLOBALES PARA LA GUI ---
     $serviceCache = @{}
+    $liveServices = @{}
+    $boldGridFont = New-Object System.Drawing.Font($grid.Font, [System.Drawing.FontStyle]::Bold)
 
-    # --- FUNCION DE CARGA ---
-    $LoadGrid = {
-        # Optimizacion: SuspendLayout evita parpadeo y mejora rendimiento
+    # --- FUNCION DE RENDERIZADO EN MEMORIA (RAPIDA) ---
+    $RenderGrid = {
         $grid.SuspendLayout()
         $grid.Rows.Clear()
         $serviceCache.Clear()
-        $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
-        
-        # 1. Obtener estado real de servicios (WMI)
-        $liveServices = @{}
-        try {
-            Get-CimInstance -ClassName Win32_Service -ErrorAction Stop | ForEach-Object { $liveServices[$_.Name] = $_ }
-        } catch { Write-Warning "Error leyendo servicios WMI" }
 
-        # 2. Filtrar por categoria
+        # 1. Filtrar por categoria
         $filterCat = $cmbCategory.SelectedItem
-        $itemsToShow = if ($filterCat -eq "--- TODAS LAS CATEGORIAS ---") { 
-            $script:ServiceCatalog 
-        } else { 
-            $script:ServiceCatalog | Where-Object { $_.Category -eq $filterCat } 
+        $itemsToShow = if ($filterCat -eq "--- TODAS LAS CATEGORIAS ---") {
+            @($script:ServiceCatalog)
+        } else {
+            @($script:ServiceCatalog | Where-Object { $_.Category -eq $filterCat })
         }
 
-        # 3. Filtrar por Texto de Busqueda (Nuevo)
+        # 2. Filtrar por Texto de Busqueda
         $searchText = $txtSearch.Text.Trim()
         if (-not [string]::IsNullOrWhiteSpace($searchText)) {
-            $itemsToShow = $itemsToShow | Where-Object {
-                $_.Name.IndexOf($searchText, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
-            }
+            $itemsToShow = @($itemsToShow | Where-Object {
+                $_.Name.IndexOf($searchText, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+                ([string]$_.Description).IndexOf($searchText, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
+            })
         }
 
-        # 4. Poblar Grid
+        # 3. Poblar Grid
         foreach ($item in $itemsToShow) {
             $svc = $liveServices[$item.Name]
-            
+
             $rowId = $grid.Rows.Add()
             $row = $grid.Rows[$rowId]
-            
+
             $row.Cells["Name"].Value = $item.Name
             $row.Cells["Category"].Value = $item.Category
             $row.Cells["Default"].Value = $item.DefaultStartupType
 
-            # Guardar en cache para la descripcion y acciones
             $serviceCache[$item.Name] = $item
 
-            # Estado Visual
             if ($svc) {
                 if ($svc.StartMode -eq 'Disabled') {
                     $row.Cells["Startup"].Value = "Deshabilitado"
                     $row.Cells["Status"].Value = "Desactivado"
-                    
-                    # Estilo: Solo la palabra "Desactivado" en Rojo, el resto Blanco
                     $row.Cells["Status"].Style.ForeColor = [System.Drawing.Color]::Salmon
-                    $row.DefaultCellStyle.ForeColor = [System.Drawing.Color]::White 
+                    $row.DefaultCellStyle.ForeColor = [System.Drawing.Color]::White
                 } else {
                     $row.Cells["Startup"].Value = $svc.StartMode
                     if ($svc.State -eq 'Running') {
                         $row.Cells["Status"].Value = "Ejecutando"
                         $row.Cells["Status"].Style.ForeColor = [System.Drawing.Color]::LightGreen
-                        $row.Cells["Name"].Style.Font = New-Object System.Drawing.Font($grid.Font, [System.Drawing.FontStyle]::Bold)
+                        $row.Cells["Name"].Style.Font = $boldGridFont
                     } else {
                         $row.Cells["Status"].Value = "Detenido"
                         $row.DefaultCellStyle.ForeColor = [System.Drawing.Color]::White
@@ -348,66 +299,106 @@ function Manage-SystemServices {
             } else {
                 $row.Cells["Status"].Value = "No Instalado"
                 $row.Cells["Startup"].Value = "-"
+                $row.Cells["Check"].ReadOnly = $true
                 $row.DefaultCellStyle.ForeColor = [System.Drawing.Color]::DarkGray
             }
         }
-        
-        # Restaurar layout
+
         $grid.ResumeLayout()
-        $form.Cursor = [System.Windows.Forms.Cursors]::Default
         $grid.ClearSelection()
     }
 
+    $SetBusy = {
+        param([bool]$Busy)
+        $enabled = -not $Busy
+        $btnDisable.Enabled   = $enabled
+        $btnRestore.Enabled   = $enabled
+        $btnSelectAll.Enabled = $enabled
+        $btnRefresh.Enabled   = $enabled
+        $cmbCategory.Enabled  = $enabled
+        $txtSearch.Enabled    = $enabled
+        $form.Cursor = if ($Busy) { [System.Windows.Forms.Cursors]::WaitCursor } else { [System.Windows.Forms.Cursors]::Default }
+    }
+
+    # --- FUNCION DE CARGA REAL (WMI SOLO AL INICIAR / REFRESCAR / APLICAR) ---
+    $LoadGrid = {
+        & $SetBusy -Busy $true
+        $lblStatus.Text = "Consultando servicios de Windows..."
+        $lblStatus.ForeColor = [System.Drawing.Color]::Yellow
+        $progressBar.Style = "Marquee"
+        $progressBar.MarqueeAnimationSpeed = 30
+        $progressBar.Visible = $true
+        $form.Refresh()
+        [System.Windows.Forms.Application]::DoEvents()
+        $liveServices.Clear()
+        try {
+            Get-CimInstance -ClassName Win32_Service -ErrorAction Stop | ForEach-Object { $liveServices[$_.Name] = $_ }
+        } catch {
+            Write-Warning "Error leyendo servicios WMI: $($_.Exception.Message)"
+        } finally {
+            $progressBar.Visible = $false
+            $progressBar.Style = "Continuous"
+            $progressBar.Value = 0
+            & $SetBusy -Busy $false
+        }
+        & $RenderGrid
+        $lblStatus.Text = "Servicios listados: $($grid.Rows.Count)"
+        $lblStatus.ForeColor = [System.Drawing.Color]::LightGreen
+    }
+
     # --- EVENTOS ---
-    
-    # Carga inicial y cambio de filtro
     $form.Add_Shown({ & $LoadGrid })
     $btnRefresh.Add_Click({ & $LoadGrid })
-    $cmbCategory.Add_SelectedIndexChanged({ & $LoadGrid })
-    
-    # Evento de busqueda en tiempo real
-    $txtSearch.Add_KeyUp({ & $LoadGrid })
+    $cmbCategory.Add_SelectedIndexChanged({ & $RenderGrid })
+    $txtSearch.Add_KeyUp({ & $RenderGrid })
 
     # Mostrar descripcion al seleccionar fila
     $grid.Add_SelectionChanged({
         if ($grid.SelectedRows.Count -gt 0) {
-            # Obtenemos el valor de la celda de forma segura
             $val = $grid.SelectedRows[0].Cells["Name"].Value
             $name = if ($val) { $val.ToString() } else { "" }
 
-            # Verificamos que tenga texto y exista en cache
             if (-not [string]::IsNullOrEmpty($name) -and $serviceCache.ContainsKey($name)) {
                 $lblDesc.Text = $serviceCache[$name].Description
             } else {
-                $lblDesc.Text = "" 
+                $lblDesc.Text = ""
             }
         }
     })
 
-    # Boton Seleccionar Todo
+    # Boton Seleccionar Todo (omite servicios No Instalados)
     $btnSelectAll.Add_Click({
         $grid.SuspendLayout()
-        foreach ($row in $grid.Rows) { $row.Cells["Check"].Value = $true }
+        foreach ($row in $grid.Rows) {
+            if (-not $row.Cells["Check"].ReadOnly) { $row.Cells["Check"].Value = $true }
+        }
         $grid.ResumeLayout()
     })
 
     # Funcion helper para aplicar cambios
     $ApplyAction = {
         param($Mode) # 'Disable' o 'Restore'
-        
+
+        $grid.EndEdit()
         $targets = @()
         foreach ($row in $grid.Rows) {
-            if ($row.Cells["Check"].Value -eq $true) {
-                $targets += $row.Cells["Name"].Value
+            if (-not $row.Cells["Check"].ReadOnly -and $row.Cells["Check"].Value -eq $true) {
+                $svcKey = [string]$row.Cells["Name"].Value
+                if ($liveServices.ContainsKey($svcKey)) { $targets += $svcKey }
             }
         }
 
-        if ($targets.Count -eq 0) { 
-            [System.Windows.Forms.MessageBox]::Show("No has seleccionado ningun servicio.", "Aviso", 0, 48)
-            return 
+        if ($targets.Count -eq 0) {
+            [System.Windows.Forms.MessageBox]::Show("No has seleccionado ningun servicio instalado.", "Aviso", 0, 48) | Out-Null
+            return
         }
 
-        $impacts = @($targets | ForEach-Object { Get-AegisServiceDisableImpact -Name $_ })
+        try {
+            $impacts = @($targets | ForEach-Object { Get-AegisServiceDisableImpact -Name $_ })
+        } catch {
+            [System.Windows.Forms.MessageBox]::Show("No se pudo evaluar el impacto de los servicios seleccionados:`n$($_.Exception.Message)", "Error", 0, 16) | Out-Null
+            return
+        }
         if ($Mode -eq 'Disable' -and @($impacts | Where-Object IsCritical).Count -gt 0) {
             [System.Windows.Forms.MessageBox]::Show('La seleccion contiene un servicio esencial protegido. La operacion fue cancelada.', 'Servicios protegidos', 0, 16) | Out-Null
             return
@@ -418,73 +409,119 @@ function Manage-SystemServices {
             if ([System.Windows.Forms.MessageBox]::Show($dependencyWarning, 'Impacto de dependencias', 4, 48) -ne 'Yes') { return }
         }
 
-        $confirmMsg = if ($Mode -eq 'Disable') { 
-            "Deshabilitar $($targets.Count) servicios? Esto detendra su ejecucion." 
-        } else { 
-            "Restaurar $($targets.Count) servicios a su estado recomendado?" 
+        $confirmMsg = if ($Mode -eq 'Disable') {
+            "Deshabilitar $($targets.Count) servicios? Esto detendra su ejecucion."
+        } else {
+            "Restaurar $($targets.Count) servicios a su estado recomendado?"
         }
 
         if ([System.Windows.Forms.MessageBox]::Show($confirmMsg, "Confirmar", 4, 32) -ne 'Yes') { return }
 
-        $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+        & $SetBusy -Busy $true
+        $progressBar.Style = "Continuous"
+        $progressBar.Value = 0
+        $progressBar.Maximum = [Math]::Max(1, $targets.Count)
+        $progressBar.Visible = $true
+        $doneCount = 0
         $successCount = 0
         $errorCount = 0
         $snapshots = @{}
-        foreach ($svcName in $targets) { $snapshots[$svcName] = Get-AegisServiceSnapshot -Name $svcName }
-        $journal = New-AegisOperationJournal -Module 'ServiciosSistema' -Action $Mode -Targets $targets -Metadata @{ Snapshots=@($snapshots.Values) }
+        $journal = $null
         $changed = [System.Collections.Generic.List[string]]::new()
-        
+        $pendingReboot = [System.Collections.Generic.List[string]]::new()
+        $failedServices = [System.Collections.Generic.List[string]]::new()
+
         try {
+            foreach ($svcName in $targets) { $snapshots[$svcName] = Get-AegisServiceSnapshot -Name $svcName }
+            $journal = New-AegisOperationJournal -Module 'ServiciosSistema' -Action $Mode -Targets $targets -Metadata @{ Snapshots=@($snapshots.Values) }
+
             foreach ($svcName in $targets) {
+                $lblStatus.Text = "Procesando ($($doneCount + 1)/$($targets.Count)): $svcName..."
+                $lblStatus.ForeColor = [System.Drawing.Color]::Cyan
+                $form.Refresh()
+                [System.Windows.Forms.Application]::DoEvents()
                 try {
                     $config = $serviceCache[$svcName]
                     if ($Mode -eq 'Disable') {
                         Write-Log -LogLevel ACTION -Message "SERVICIOS GUI: Deshabilitando $svcName"
-                        $s = Get-Service -Name $svcName -ErrorAction Stop
-                        if ($s.Status -eq 'Running') { Stop-Service -Name $svcName -Force -ErrorAction Stop }
+                        # Aplicar primero StartupType=Disabled; si Windows impide detenerlo en vivo (p. ej. bloqueado por HNS/kernel o CanStop=False), queda efectivo al reiniciar sin revertir los demas servicios.
                         Set-Service -Name $svcName -StartupType Disabled -ErrorAction Stop
+                        $s = Get-Service -Name $svcName -ErrorAction Stop
+                        if ($s.Status -eq 'Running') {
+                            if (-not $s.CanStop) {
+                                $pendingReboot.Add($svcName)
+                                Write-Log -LogLevel WARN -Message "SERVICIOS GUI: '$svcName' configurado como Disabled, pero no admite detencion en vivo (CanStop=False). Aplicara al reiniciar."
+                            } else {
+                                try {
+                                    Stop-Service -Name $svcName -Force -ErrorAction Stop
+                                } catch {
+                                    $pendingReboot.Add($svcName)
+                                    Write-Log -LogLevel WARN -Message "SERVICIOS GUI: '$svcName' configurado como Disabled, pero no pudo detenerse en esta sesion ($($_.Exception.Message)). Aplicara al reiniciar."
+                                }
+                            }
+                        }
                     } else {
                         $targetType = ConvertTo-AegisServiceStartupType $config.DefaultStartupType
                         Write-Log -LogLevel ACTION -Message "SERVICIOS GUI: Restaurando $svcName a $targetType"
                         Set-Service -Name $svcName -StartupType $targetType -ErrorAction Stop
-                        if ($targetType -eq 'Automatic') { Start-Service -Name $svcName -ErrorAction Stop }
+                        if ($targetType -eq 'Automatic') {
+                            try {
+                                Start-Service -Name $svcName -ErrorAction Stop
+                            } catch {
+                                $pendingReboot.Add($svcName)
+                                Write-Log -LogLevel WARN -Message "SERVICIOS GUI: '$svcName' restaurado a Automatic, pero no inicio inmediatamente ($($_.Exception.Message))."
+                            }
+                        }
                     }
                     $successCount++
                     $changed.Add($svcName)
                 } catch {
                     $errorCount++
+                    $failedServices.Add($svcName)
                     Write-Log -LogLevel ERROR -Message "Fallo con servicio $svcName : $($_.Exception.Message)"
-                    foreach ($changedName in @($changed)) {
-                        try { Restore-AegisServiceSnapshot -Snapshot $snapshots[$changedName] } catch {
-                            Write-Log -LogLevel ERROR -Message "SERVICIOS GUI: Rollback fallo en '$changedName': $($_.Exception.Message)"
-                        }
-                    }
-                    break
+                } finally {
+                    $doneCount++
+                    $progressBar.Value = [Math]::Min($doneCount, $progressBar.Maximum)
+                    $form.Refresh()
+                    [System.Windows.Forms.Application]::DoEvents()
                 }
             }
-            Complete-AegisOperationJournal -Journal $journal -Status $(if ($errorCount -eq 0) { 'Completed' } else { 'Failed' }) -Results @(
-                [PSCustomObject]@{ Changed=@($changed); RolledBack=($errorCount -gt 0) }
+            $journalStatus = if ($errorCount -eq 0) { 'Completed' } elseif ($successCount -gt 0) { 'Partial' } else { 'Failed' }
+            Complete-AegisOperationJournal -Journal $journal -Status $journalStatus -Results @(
+                [PSCustomObject]@{ Changed=@($changed); PendingReboot=@($pendingReboot); Failed=@($failedServices) }
             ) | Out-Null
+        } catch {
+            $errorCount++
+            if ($journal) { Complete-AegisOperationJournal -Journal $journal -Status 'Failed' -Results @($_.Exception.Message) | Out-Null }
+            Write-Log -LogLevel ERROR -Message "SERVICIOS GUI: Error preparando snapshots: $($_.Exception.Message)"
         } finally {
-            $form.Cursor = [System.Windows.Forms.Cursors]::Default
+            $progressBar.Visible = $false
+            $progressBar.Value = 0
+            & $SetBusy -Busy $false
         }
-        
-        # Recargar para ver cambios
+
         & $LoadGrid
-        [System.Windows.Forms.MessageBox]::Show("Resultado: $successCount correctos, $errorCount errores.", "Servicios", 0, $(if ($errorCount -eq 0) { 64 } else { 48 }))
+        $resultLines = [System.Collections.Generic.List[string]]::new()
+        $resultLines.Add("Servicios modificados correctamente: $successCount")
+        if ($pendingReboot.Count -gt 0) {
+            $resultLines.Add("Pendientes de reinicio (en uso o no detenibles en vivo): $($pendingReboot -join ', ')")
+        }
+        if ($failedServices.Count -gt 0) {
+            $resultLines.Add("Con error ($($failedServices.Count)): $($failedServices -join ', ')")
+            $resultLines.Add("Revisa Logs\Registro.log para mas detalles.")
+        } elseif ($errorCount -gt 0) {
+            $resultLines.Add("Ocurrieron $errorCount error(es). Revisa Logs\Registro.log.")
+        }
+        $resultIcon = if ($errorCount -eq 0 -and $pendingReboot.Count -eq 0) { 64 } else { 48 }
+        [System.Windows.Forms.MessageBox]::Show(($resultLines -join "`n`n"), "Servicios", 0, $resultIcon) | Out-Null
     }
 
     # --- EVENTO: BARRA ESPACIADORA PARA MARCAR/DESMARCAR ---
     $grid.Add_KeyDown({
         param($sender, $e)
         if ($e.KeyCode -eq 'Space') {
-            # Evita que la barra espaciadora haga scroll hacia abajo
-            $e.SuppressKeyPress = $true 
-            
-            # Recorre todas las filas seleccionadas (permite seleccion multiple con Shift/Ctrl)
+            $e.SuppressKeyPress = $true
             foreach ($row in $sender.SelectedRows) {
-                # Invierte el valor actual (True -> False / False -> True)
-                # Nota: Verificamos si la celda es de solo lectura (como en Bloatware protegido)
                 if (-not $row.Cells["Check"].ReadOnly) {
                     $row.Cells["Check"].Value = -not ($row.Cells["Check"].Value)
                 }
@@ -495,6 +532,11 @@ function Manage-SystemServices {
     $btnDisable.Add_Click({ & $ApplyAction -Mode 'Disable' })
     $btnRestore.Add_Click({ & $ApplyAction -Mode 'Restore' })
 
-    $form.ShowDialog() | Out-Null
-    $form.Dispose()
+    try {
+        Set-AegisWindowTheme -Form $form
+        $form.ShowDialog() | Out-Null
+    } finally {
+        if ($boldGridFont) { $boldGridFont.Dispose() }
+        $form.Dispose()
+    }
 }

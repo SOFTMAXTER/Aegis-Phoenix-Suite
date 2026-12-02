@@ -1,4 +1,4 @@
-# --- CATALOGO CENTRAL DE SERVICIOS ---
+﻿# --- CATALOGO CENTRAL DE SERVICIOS ---
 # Define todos los servicios gestionables, su proposito, categoria y estado por defecto.
 # Esto hace que la funcion sea facilmente extensible.
 $script:ServiceCatalog = @(
@@ -10,8 +10,8 @@ $script:ServiceCatalog = @(
         DefaultStartupType = "Manual"
     },
     [PSCustomObject]@{
-        Name               = "PrintSpooler"
-        Description        = "Gestiona los trabajos de impresion. Desactivar si no se utiliza ninguna impresora (fisica o virtual como PDF)."
+        Name               = "Spooler"
+        Description        = "Cola de impresion (Print Spooler). Gestiona los trabajos de impresion. Desactivar si no se utiliza ninguna impresora (fisica o virtual como PDF)."
         Category           = "Estandar"
         DefaultStartupType = "Automatic"
     },
@@ -29,7 +29,7 @@ $script:ServiceCatalog = @(
     },
     [PSCustomObject]@{
         Name               = "TabletInputService"
-        Description        = "Habilita el teclado tactil y el panel de escritura. Innecesario en equipos de escritorio sin pantalla tactil."
+        Description        = "Habilita el teclado tactil y panel de escritura (Windows 10 y W11 21H2). En Windows 11 22H2-26H2 fue reemplazado por TextInputManagementService (que NO debe desactivarse)."
         Category           = "Estandar"
         DefaultStartupType = "Manual"
 	},
@@ -65,7 +65,7 @@ $script:ServiceCatalog = @(
 	},
     [PSCustomObject]@{
         Name               = "WSearch"
-        Description        = "Proporciona indexacion de contenido y resultados de busqueda para archivos, correo y otro contenido."
+        Description        = "Indexacion de contenido para busquedas rapidas de archivos y Outlook de escritorio. Desactivarlo ahorra disco/CPU pero vuelve mas lentas las busquedas locales."
         Category           = "Estandar"
         DefaultStartupType = "Automatic"
     },
@@ -111,22 +111,77 @@ $script:ServiceCatalog = @(
         Category           = "Estandar"
         DefaultStartupType = "Automatic"
     },
-	[PSCustomObject]@{
-        Name               = "FontCache"
-        Description        = "Optimiza el rendimiento almacenando fuentes en cache. Desactivar ahorra RAM pero puede ralentizar la carga inicial de fuentes."
-        Category           = "Estandar"
-        DefaultStartupType = "Automatic"
-    },
     [PSCustomObject]@{
         Name               = "FontCache3.0.0.0"
         Description        = "Servicio heredado de cache de fuentes de Windows Presentation Foundation (WPF). Generalmente seguro de desactivar."
         Category           = "Estandar"
         DefaultStartupType = "Manual"
     },
+    # Categoria: IA y Telemetria (incluye servicios de Windows 11 24H2 / 25H2 / 26H2)
+    [PSCustomObject]@{
+        Name               = "DiagTrack"
+        Description        = "Servicio de telemetria principal (Connected User Experiences and Telemetry). Desactivarlo mejora la privacidad y reduce trafico en segundo plano."
+        Category           = "IA y Telemetria"
+        DefaultStartupType = "Automatic"
+    },
+    [PSCustomObject]@{
+        Name               = "dmwappushservice"
+        Description        = "Enrutamiento de mensajes push WAP (telemetria y administracion MDM). Seguro de desactivar junto con DiagTrack en equipos domesticos."
+        Category           = "IA y Telemetria"
+        DefaultStartupType = "Manual"
+    },
+    [PSCustomObject]@{
+        Name               = "WSAIFabricSvc"
+        Description        = "Windows AI Components Host (Windows 11 24H2-26H2). Gestiona componentes locales de IA (Copilot+, Click to Do). Desactivarlo libera RAM si no usas IA nativa."
+        Category           = "IA y Telemetria"
+        DefaultStartupType = "Automatic"
+    },
+    [PSCustomObject]@{
+        Name               = "Whesvc"
+        Description        = "Windows Health and Optimized Experiences (Windows 11 24H2-26H2). Recopila trazas locales de diagnostico de rendimiento y salud en segundo plano."
+        Category           = "IA y Telemetria"
+        DefaultStartupType = "Automatic"
+    },
+    [PSCustomObject]@{
+        Name               = "InventorySvc"
+        Description        = "Inventory and Compatibility Appraisal (Windows 11 25H2-26H2). Evalua inventario de aplicaciones y telemetria de compatibilidad en segundo plano."
+        Category           = "IA y Telemetria"
+        DefaultStartupType = "Automatic"
+    },
+    [PSCustomObject]@{
+        Name               = "diagnosticshub.standardcollector.service"
+        Description        = "Recopilador estandar del concentrador de diagnostico de Microsoft (ETW/Visual Studio). Innecesario si no depuras ni perfilas aplicaciones."
+        Category           = "IA y Telemetria"
+        DefaultStartupType = "Manual"
+    },
+    [PSCustomObject]@{
+        Name               = "TroubleshootingSvc"
+        Description        = "Servicio de solucion de problemas recomendado. Ejecuta diagnosticos automaticos de Windows en segundo plano."
+        Category           = "IA y Telemetria"
+        DefaultStartupType = "Manual"
+    },
+    [PSCustomObject]@{
+        Name               = "WerSvc"
+        Description        = "Servicio de informe de errores. Envia datos de fallos a Microsoft cuando una aplicacion se cierra inesperadamente. Seguro de desactivar."
+        Category           = "IA y Telemetria"
+        DefaultStartupType = "Manual"
+    },
+    [PSCustomObject]@{
+        Name               = "wercplsupport"
+        Description        = "Soporte de Panel de control de Informes de problemas. Complemento heredado de WerSvc; seguro de desactivar."
+        Category           = "IA y Telemetria"
+        DefaultStartupType = "Manual"
+    },
     # Categoria: Avanzado/Opcional (Servicios para funciones especificas)
     [PSCustomObject]@{
+        Name               = "FontCache"
+        Description        = "Optimiza el rendimiento almacenando fuentes en cache. ADVERTENCIA: Desactivarlo ahorra poca RAM (~10 MB) y puede ralentizar el arranque de apps y fuentes WinUI."
+        Category           = "Avanzado"
+        DefaultStartupType = "Automatic"
+    },
+    [PSCustomObject]@{
         Name               = "TermService"
-        Description        = "Permite a los usuarios conectarse de forma remota al equipo usando Escritorio Remoto."
+        Description        = "Permite a los usuarios conectarse de forma remota al equipo usando Escritorio Remoto (RDP)."
         Category           = "Avanzado"
         DefaultStartupType = "Manual"
     },
@@ -137,12 +192,6 @@ $script:ServiceCatalog = @(
         DefaultStartupType = "Manual"
     },
 	[PSCustomObject]@{
-        Name               = "DiagTrack"
-        Description        = "Servicio de telemetria principal (Connected User Experiences and Telemetry). Desactivarlo mejora la privacidad."
-        Category           = "Avanzado"
-        DefaultStartupType = "Automatic"
-	},
-	[PSCustomObject]@{
         Name               = "lfsvc"
         Description        = "Permite a las aplicaciones acceder a la ubicacion GPS y de red del equipo. Desactivar por privacidad si no se usa."
         Category           = "Avanzado"
@@ -150,9 +199,9 @@ $script:ServiceCatalog = @(
 	},
 	[PSCustomObject]@{
         Name               = "CscService"
-        Description        = "Servicio de Archivos sin conexion, para acceder a archivos de red localmente. Innecesario para usuarios domesticos."
+        Description        = "Servicio de Archivos sin conexion, para acceder a recursos compartidos de red sin conexion. Innecesario en equipos domesticos."
         Category           = "Avanzado"
-        DefaultStartupType = "Automatic"
+        DefaultStartupType = "Manual"
 	},
 	 [PSCustomObject]@{
         Name               = "StiSvc"
@@ -178,12 +227,6 @@ $script:ServiceCatalog = @(
         Category           = "Avanzado"
         DefaultStartupType = "Manual"
     },
-    [PSCustomObject]@{
-        Name               = "WerSvc"
-        Description        = "Servicio de informe de errores. Envia datos a Microsoft cuando una aplicacion falla. Seguro de desactivar."
-        Category           = "Avanzado"
-        DefaultStartupType = "Manual"
-    },
 	[PSCustomObject]@{
         Name               = "GraphicsPerfSvc"
         Description        = "Monitoriza el rendimiento grafico. Rara vez necesario a menos que uses herramientas de diagnostico de GPU especificas."
@@ -199,13 +242,19 @@ $script:ServiceCatalog = @(
 	# Red y Conectividad
 	[PSCustomObject]@{
         Name               = "iphlpsvc"
-        Description        = "Aplicacion auxiliar IP. Proporciona conectividad de tunel IPv6 (6to4, ISATAP, Teredo). Innecesario para la gran mayoria de usuarios domesticos que usan IPv4."
+        Description        = "Aplicacion auxiliar IP (tuneles IPv6, Teredo, portproxy). ADVERTENCIA: Desactivarlo puede afectar multijugador Xbox Live, WSL2 y reglas netsh portproxy."
         Category           = "Red y Conectividad"
         DefaultStartupType = "Automatic"
     },
     [PSCustomObject]@{
         Name               = "lmhosts"
         Description        = "Aplicacion auxiliar de NetBIOS sobre TCP/IP. Protocolo de red antiguo para compartir archivos. Innecesario en redes modernas (usa SMB directo)."
+        Category           = "Red y Conectividad"
+        DefaultStartupType = "Manual"
+    },
+    [PSCustomObject]@{
+        Name               = "SharedAccess"
+        Description        = "Conexion compartida a Internet (ICS). ADVERTENCIA: Usado internamente por Hyper-V (Default Switch), WSL2, Docker y Windows Sandbox (via HNS). NO desactivar si usas virtualizacion."
         Category           = "Red y Conectividad"
         DefaultStartupType = "Manual"
     },
@@ -239,6 +288,66 @@ $script:ServiceCatalog = @(
 	[PSCustomObject]@{
         Name               = "Netlogon"
         Description        = "Mantiene un canal seguro entre este equipo y el controlador de dominio. Si tu PC es domestico y no pertenece a un dominio empresarial, es totalmente innecesario."
+        Category           = "Seguridad Corporativa"
+        DefaultStartupType = "Manual"
+    },
+    [PSCustomObject]@{
+        Name               = "SCardSvr"
+        Description        = "Tarjeta inteligente (Smart Card). Administra el acceso a lectores fisicos de tarjetas inteligentes o DNIe. Innecesario en equipos sin lector."
+        Category           = "Seguridad Corporativa"
+        DefaultStartupType = "Manual"
+    },
+    [PSCustomObject]@{
+        Name               = "ScDeviceEnum"
+        Description        = "Servicio de enumeracion de dispositivos de tarjeta inteligente. Acompana a SCardSvr; innecesario sin lectores Smart Card."
+        Category           = "Seguridad Corporativa"
+        DefaultStartupType = "Manual"
+    },
+    [PSCustomObject]@{
+        Name               = "SCPolicySvc"
+        Description        = "Directiva de extraccion de tarjetas inteligentes. Bloquea el escritorio al retirar una tarjeta inteligente corporativa."
+        Category           = "Seguridad Corporativa"
+        DefaultStartupType = "Manual"
+    },
+    [PSCustomObject]@{
+        Name               = "CertPropSvc"
+        Description        = "Propagacion de certificados. Copia certificados de usuario y raiz desde tarjetas inteligentes al almacen local."
+        Category           = "Seguridad Corporativa"
+        DefaultStartupType = "Manual"
+    },
+    [PSCustomObject]@{
+        Name               = "SessionEnv"
+        Description        = "Configuracion de Escritorio Remoto. Gestiona sesiones y politicas de RDP (acompanante de TermService)."
+        Category           = "Seguridad Corporativa"
+        DefaultStartupType = "Manual"
+    },
+    [PSCustomObject]@{
+        Name               = "UmRdpService"
+        Description        = "Redirector de puertos en modo usuario de Escritorio Remoto. Redirige impresoras/unidades en sesiones RDP (acompanante de TermService)."
+        Category           = "Seguridad Corporativa"
+        DefaultStartupType = "Manual"
+    },
+    [PSCustomObject]@{
+        Name               = "PeerDistSvc"
+        Description        = "BranchCache. Almacena en cache contenido de redes empresariales WAN. Innecesario en equipos domesticos."
+        Category           = "Seguridad Corporativa"
+        DefaultStartupType = "Manual"
+    },
+    [PSCustomObject]@{
+        Name               = "AssignedAccessManagerSvc"
+        Description        = "Modo Quiosco / Acceso asignado. Restringe un equipo publico a una sola aplicacion; innecesario en PCs personales."
+        Category           = "Seguridad Corporativa"
+        DefaultStartupType = "Manual"
+    },
+    [PSCustomObject]@{
+        Name               = "RemoteAccess"
+        Description        = "Enrutamiento y acceso remoto (RRAS). Solo necesario si el PC actua como enrutador o servidor VPN entrante."
+        Category           = "Seguridad Corporativa"
+        DefaultStartupType = "Disabled"
+    },
+    [PSCustomObject]@{
+        Name               = "McpManagementService"
+        Description        = "Universal Print Management Service (Windows 11 24H2-26H2). Gestiona impresoras en la nube de Microsoft 365; innecesario en entornos domesticos."
         Category           = "Seguridad Corporativa"
         DefaultStartupType = "Manual"
     },
@@ -276,6 +385,54 @@ $script:ServiceCatalog = @(
 	[PSCustomObject]@{
         Name               = "PhoneSvc"
         Description        = "Servicio de telefono. Gestiona el estado de telefonia en el dispositivo. Generalmente vinculado a la app 'Enlace Movil'. Si no la usas, desactivalo."
+        Category           = "Opcional"
+        DefaultStartupType = "Manual"
+    },
+    [PSCustomObject]@{
+        Name               = "SEMgrSvc"
+        Description        = "Administrador de pagos y NFC/SE. Gestiona pagos sin contacto y chips NFC; innecesario en equipos sin hardware NFC."
+        Category           = "Opcional"
+        DefaultStartupType = "Manual"
+    },
+    [PSCustomObject]@{
+        Name               = "SensrSvc"
+        Description        = "Servicio de supervision de sensores (luz ambiental, brillo automatico). Innecesario en PCs de escritorio."
+        Category           = "Opcional"
+        DefaultStartupType = "Manual"
+    },
+    [PSCustomObject]@{
+        Name               = "SensorService"
+        Description        = "Servicio de sensores (rotacion de pantalla, giroscopio). Innecesario en PCs de escritorio sin pantalla tactil."
+        Category           = "Opcional"
+        DefaultStartupType = "Manual"
+    },
+    [PSCustomObject]@{
+        Name               = "SensorDataService"
+        Description        = "Servicio de datos de sensores. Complementa a SensorService en portatiles/tablets; innecesario en escritorio."
+        Category           = "Opcional"
+        DefaultStartupType = "Manual"
+    },
+    [PSCustomObject]@{
+        Name               = "bthserv"
+        Description        = "Servicio de compatibilidad con Bluetooth. ADVERTENCIA: Desactivar SOLO en equipos de escritorio que nunca usen dispositivos Bluetooth."
+        Category           = "Opcional"
+        DefaultStartupType = "Manual"
+    },
+    [PSCustomObject]@{
+        Name               = "BTAGService"
+        Description        = "Servicio de puerta de enlace de audio Bluetooth (manos libres y llamadas). Desactivar solo si no usas auriculares Bluetooth."
+        Category           = "Opcional"
+        DefaultStartupType = "Manual"
+    },
+    [PSCustomObject]@{
+        Name               = "BthAvctpSvc"
+        Description        = "Servicio AVCTP de Bluetooth (controles multimedia de audio). Desactivar solo si no usas dispositivos de audio Bluetooth."
+        Category           = "Opcional"
+        DefaultStartupType = "Manual"
+    },
+    [PSCustomObject]@{
+        Name               = "NaturalAuthentication"
+        Description        = "Autenticacion natural / Bloqueo dinamico con dispositivos emparejados. Innecesario si no usas desbloqueo/bloqueo por proximidad."
         Category           = "Opcional"
         DefaultStartupType = "Manual"
     }

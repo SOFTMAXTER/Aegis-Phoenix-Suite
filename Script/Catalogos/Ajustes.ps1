@@ -1,4 +1,4 @@
-# --- CATALOGO CENTRAL DE AJUSTES DEL SISTMA ---
+﻿# --- CATALOGO CENTRAL DE AJUSTES DEL SISTMA ---
 # Esta es la "fuente de la verdad" para todos los tweaks, ajustes de seguridad, privacidad y UI.
 # Cada objeto define un ajuste, permitiendo que los menus y las acciones se generen dinamicamente.
 $script:SystemTweaks = @(
@@ -26,6 +26,18 @@ $script:SystemTweaks = @(
         RegistryType   = "DWord"
         RestartNeeded  = "Session"
 	},
+    [PSCustomObject]@{
+        Name           = "Desactivar Efectos de Transparencia (Mica y Acrylic)"
+        Category       = "Rendimiento UI"
+        Description    = "Desactiva las transparencias de la barra de tareas, menu Inicio y ventanas. Reduce carga real de GPU/DWM en graficas integradas, portatiles y escritorio remoto."
+        Method         = "Registry"
+        RegistryPath   = "Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+        RegistryKey    = "EnableTransparency"
+        EnabledValue   = 0
+        DefaultValue   = 1
+        RegistryType   = "DWord"
+        RestartNeeded  = "None"
+    },
     [PSCustomObject]@{
         Name           = "Activar Modo de Maximo Rendimiento Visual"
         Category       = "Rendimiento UI"
@@ -103,8 +115,7 @@ $script:SystemTweaks = @(
     
             foreach ($key in $expectedValues.Keys) {
                 $current = (Get-ItemProperty -Path "$basePath\$key" -Name 'DefaultValue' -ErrorAction SilentlyContinue).DefaultValue
-                # Comparamos como enteros para evitar errores de tipo
-                if ([int]$current -ne [int]$expectedValues[$key]) {
+                if ($null -eq $current -or [int]$current -ne [int]$expectedValues[$key]) {
                         $allMatch = $false
                         break # Si uno falla, ya no es necesario seguir
                 }
@@ -119,12 +130,12 @@ $script:SystemTweaks = @(
     [PSCustomObject]@{
         Name           = "Priorizar Aplicacion en Primer Plano (CPU Boost)"
         Category       = "Rendimiento del Sistema"
-        Description    = "Modifica el planificador de Windows para que la aplicacion que estas usando reciba mas potencia de la CPU, mejorando su capacidad de respuesta."
+        Description    = "Modifica el planificador de Windows para que la aplicacion que estas usando reciba mas potencia de la CPU (0x26 = 38), mejorando su capacidad de respuesta."
         Method         = "Registry"
         Hidden         = $true
         RegistryPath   = "Registry::HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\PriorityControl"
         RegistryKey    = "Win32PrioritySeparation"
-        EnabledValue   = 26
+        EnabledValue   = 38
         DefaultValue   = 2
         RegistryType   = "DWord"
         RestartNeeded  = "Reboot"
@@ -200,7 +211,7 @@ $script:SystemTweaks = @(
                 
                 if ($warn -ne 'Yes') {
                     Write-Warning "Operacion cancelada para proteger WSL/Docker."
-                    return
+                    throw 'AEGIS_CANCELLED'
                 }
             }
 
@@ -303,19 +314,34 @@ $script:SystemTweaks = @(
                 
                 if ($warn -ne 'Yes') { 
                     Write-Warning "Activacion cancelada por el usuario (Proteccion de Portatil)."
-                    return 
+                    throw 'AEGIS_CANCELLED'
                 }
             }
 
-            # Codigo original de activacion
-            $ultimatePlanGuid = "e9a42b02-d5df-448d-aa00-03f14749eb61"
-            # Intentar duplicar el esquema si no existe
-            $check = Invoke-AegisNativeProcess -FilePath 'powercfg.exe' -ArgumentList @('/list') -TimeoutSeconds 30 -ValidExitCodes @(0)
-            if ($check.StdOut -notmatch [regex]::Escape($ultimatePlanGuid)) {
-                Invoke-AegisNativeProcess -FilePath 'powercfg.exe' -ArgumentList @('/duplicatescheme',$ultimatePlanGuid) -TimeoutSeconds 30 -ValidExitCodes @(0) | Out-Null
+            # Localizar un plan de Maximo Rendimiento existente o duplicar la plantilla
+            $ultimateTemplateGuid = "e9a42b02-d5df-448d-aa00-03f14749eb61"
+            $listResult = Invoke-AegisNativeProcess -FilePath 'powercfg.exe' -ArgumentList @('/list') -TimeoutSeconds 30 -ValidExitCodes @(0)
+            $targetGuid = $null
+            foreach ($schemeLine in @($listResult.StdOut -split "`r?`n")) {
+                if ($schemeLine -match '(?i)([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\s+\(([^)]+)\)') {
+                    $guidCandidate = $matches[1]
+                    $schemeName = $matches[2]
+                    if ($guidCandidate -ieq $ultimateTemplateGuid -or $schemeName -match '(?i)Ultimate Performance|M[aá]ximo rendimiento|Rendimiento definitivo') {
+                        $targetGuid = $guidCandidate
+                        break
+                    }
+                }
             }
-            Invoke-AegisNativeProcess -FilePath 'powercfg.exe' -ArgumentList @('/setactive',$ultimatePlanGuid) -TimeoutSeconds 30 -ValidExitCodes @(0) | Out-Null
-            Write-Host "Plan de Maximo Rendimiento Activado."
+            if (-not $targetGuid) {
+                $dupResult = Invoke-AegisNativeProcess -FilePath 'powercfg.exe' -ArgumentList @('/duplicatescheme', $ultimateTemplateGuid) -TimeoutSeconds 30 -ValidExitCodes @(0)
+                if ($dupResult.StdOut -match '(?i)\b([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\b') {
+                    $targetGuid = $matches[1]
+                } else {
+                    throw "No se pudo obtener el GUID del nuevo plan de Maximo Rendimiento."
+                }
+            }
+            Invoke-AegisNativeProcess -FilePath 'powercfg.exe' -ArgumentList @('/setactive', $targetGuid) -TimeoutSeconds 30 -ValidExitCodes @(0) | Out-Null
+            Write-Host "Plan de Maximo Rendimiento Activado ($targetGuid)."
         }
         DisableCommand = {
             # Volver a Equilibrado (Balanced)
@@ -324,9 +350,10 @@ $script:SystemTweaks = @(
             Write-Host "Restaurado a Plan Equilibrado."
         }
         CheckCommand   = {
-            $ultimatePlanGuid = "e9a42b02-d5df-448d-aa00-03f14749eb61"
+            $ultimateTemplateGuid = "e9a42b02-d5df-448d-aa00-03f14749eb61"
             $activeScheme = Invoke-AegisNativeProcess -FilePath 'powercfg.exe' -ArgumentList @('/getactivescheme') -TimeoutSeconds 30 -ValidExitCodes @(0)
-            return ($activeScheme.StdOut -match [regex]::Escape($ultimatePlanGuid))
+            return ($activeScheme.StdOut -match [regex]::Escape($ultimateTemplateGuid) -or
+                    $activeScheme.StdOut -match '(?i)\((Ultimate Performance|M[aá]ximo rendimiento|Rendimiento definitivo)\)')
         }
         RestartNeeded  = "None"
     },
@@ -346,7 +373,7 @@ $script:SystemTweaks = @(
                 Write-Warning "Este ajuste requiere al menos 8 GB de RAM para ser seguro."
                 Write-Warning "Tu sistema tiene ${totalRamGB} GB. Activar esto podria ralentizar tu PC al agotar la memoria."
                 Write-Warning "No se aplicaron cambios."
-                return
+                throw 'AEGIS_CANCELLED'
             }
 
             # 3. Aplicar el ajuste si cumple la condicion
@@ -378,7 +405,7 @@ $script:SystemTweaks = @(
             if ($totalRamGB -lt 8) {
                 Write-Warning "Tu sistema tiene $totalRamGB GB de RAM. Se requieren 8 GB+ para forzar el Kernel en RAM."
                 Write-Warning "Ajuste omitido para evitar inestabilidad."
-                return
+                throw 'AEGIS_CANCELLED'
             }
 
             $memPath = "Registry::HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management"
@@ -420,10 +447,10 @@ $script:SystemTweaks = @(
         EnableCommand  = { Invoke-AegisNativeProcess -FilePath 'bcdedit.exe' -ArgumentList @('/timeout','10') -TimeoutSeconds 60 -ValidExitCodes @(0) | Out-Null }
         DisableCommand = { Invoke-AegisNativeProcess -FilePath 'bcdedit.exe' -ArgumentList @('/timeout','30') -TimeoutSeconds 60 -ValidExitCodes @(0) | Out-Null }
         CheckCommand   = {
-			$result = Invoke-AegisNativeProcess -FilePath 'bcdedit.exe' -ArgumentList @('/enum','{bootmgr}') -TimeoutSeconds 60 -ValidExitCodes @(0)
-			$timeoutValue = (($result.StdOut | Select-String '(?im)^\s*timeout\s+\d+\s*$').Line -replace '\D','')
-			return $timeoutValue -eq '10'
-			}
+            $result = Invoke-AegisNativeProcess -FilePath 'bcdedit.exe' -ArgumentList @('/enum','{bootmgr}') -TimeoutSeconds 60 -ValidExitCodes @(0)
+            $match = [regex]::Match($result.StdOut, '(?im)^\s*timeout\s+(\d+)\s*$')
+            return ($match.Success -and $match.Groups[1].Value -eq '10')
+        }
         RestartNeeded  = "Reboot" 
     },
     [PSCustomObject]@{
@@ -473,7 +500,7 @@ $script:SystemTweaks = @(
                 
                 if ($warn -ne 'Yes') { 
                     Write-Warning "Operacion cancelada por el usuario (Proteccion de Portatil)."
-                    return 
+                    throw 'AEGIS_CANCELLED'
                 }
             }
 
@@ -553,17 +580,6 @@ $script:SystemTweaks = @(
         DefaultValue   = 1
         RegistryType   = "DWord"
         RestartNeeded  = "Reboot"
-        EnableCommand  = {
-            # Verificacion de version minima (Win10 2004 = Build 19041)
-            if ([Environment]::OSVersion.Version.Build -lt 19041) {
-                Write-Warning "Tu version de Windows es demasiado antigua para soportar HAGS."
-                return
-            }
-            # Aplicar registro
-            $path = "Registry::HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\GraphicsDrivers"
-            if (-not (Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
-            Set-ItemProperty -Path $path -Name "HwSchMode" -Value 2 -Type DWord -Force
-        }
     },
 	[PSCustomObject]@{
         Name           = "Deshabilitar Creacion de Nombres Cortos (8.3)"
@@ -606,40 +622,211 @@ $script:SystemTweaks = @(
         RegistryType   = "DWord"
         RestartNeeded  = "Reboot"
     },
+    [PSCustomObject]@{
+        Name           = "Activar Modo de Juego de Windows (Game Mode)"
+        Category       = "Rendimiento del Sistema"
+        Description    = "Habilita el Modo de Juego oficial de Windows para estabilizar tiempos de fotograma (1% lows) y pausar actualizaciones/notificaciones durante sesiones de juego."
+        Method         = "Registry"
+        RegistryPath   = "Registry::HKEY_CURRENT_USER\Software\Microsoft\GameBar"
+        RegistryKey    = "AutoGameModeEnabled"
+        EnabledValue   = 1
+        DefaultValue   = 0
+        RegistryType   = "DWord"
+        RestartNeeded  = "None"
+    },
+    [PSCustomObject]@{
+        Name           = "Habilitar Optimizaciones para Juegos en Ventana (Baja Latencia)"
+        Category       = "Rendimiento del Sistema"
+        Description    = "Activa el modelo Flip para juegos DX10/DX11 en modo ventana sin bordes, reduciendo la latencia de entrada y habilitando VRR/Auto HDR (Windows 11 22H2-26H2)."
+        Method         = "Command"
+        MinimumBuild   = 22621
+        SnapshotCommand = {
+            Get-AegisRegistryValuesSnapshot -Values @(
+                @{Path='Registry::HKEY_CURRENT_USER\Software\Microsoft\DirectX\UserGpuPreferences'; Name='DirectXUserGlobalSettings'}
+            )
+        }
+        RestoreCommand = { param($snapshot) Restore-AegisRegistryValuesSnapshot -Values @($snapshot) }
+        EnableCommand  = {
+            $dxPath = 'Registry::HKEY_CURRENT_USER\Software\Microsoft\DirectX\UserGpuPreferences'
+            if (-not (Test-Path -LiteralPath $dxPath)) { New-Item -Path $dxPath -Force | Out-Null }
+            $current = [string](Get-ItemProperty -LiteralPath $dxPath -Name 'DirectXUserGlobalSettings' -ErrorAction SilentlyContinue).DirectXUserGlobalSettings
+            $parts = @($current -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and $_ -notmatch '(?i)^SwapEffectUpgradeEnable=' })
+            $parts += 'SwapEffectUpgradeEnable=1'
+            $newVal = ($parts -join ';') + ';'
+            Set-ItemProperty -LiteralPath $dxPath -Name 'DirectXUserGlobalSettings' -Value $newVal -Type String -Force
+        }
+        DisableCommand = {
+            $dxPath = 'Registry::HKEY_CURRENT_USER\Software\Microsoft\DirectX\UserGpuPreferences'
+            if (Test-Path -LiteralPath $dxPath) {
+                $current = [string](Get-ItemProperty -LiteralPath $dxPath -Name 'DirectXUserGlobalSettings' -ErrorAction SilentlyContinue).DirectXUserGlobalSettings
+                $parts = @($current -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and $_ -notmatch '(?i)^SwapEffectUpgradeEnable=' })
+                $parts += 'SwapEffectUpgradeEnable=0'
+                $newVal = ($parts -join ';') + ';'
+                Set-ItemProperty -LiteralPath $dxPath -Name 'DirectXUserGlobalSettings' -Value $newVal -Type String -Force
+            }
+        }
+        CheckCommand   = {
+            $current = [string](Get-ItemProperty -LiteralPath 'Registry::HKEY_CURRENT_USER\Software\Microsoft\DirectX\UserGpuPreferences' -Name 'DirectXUserGlobalSettings' -ErrorAction SilentlyContinue).DirectXUserGlobalSettings
+            return ($current -match '(?i)(^|;)SwapEffectUpgradeEnable=1(;|$)')
+        }
+        RestartNeeded  = "Session"
+    },
+    [PSCustomObject]@{
+        Name           = "Desactivar Limitacion de Energia (Power Throttling)"
+        Category       = "Rendimiento del Sistema"
+        Description    = "Desactiva el estrangulamiento energetico de hilos en segundo plano y CPUs hibridas para reducir micro-cortes en escritorio/gaming. (Protegido: Advierte en portatiles)."
+        Method         = "Command"
+        RiskLevel      = "High"
+        SnapshotCommand = {
+            Get-AegisRegistryValuesSnapshot -Values @(
+                @{Path='Registry::HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Power\PowerThrottling'; Name='PowerThrottlingOff'}
+            )
+        }
+        RestoreCommand = { param($snapshot) Restore-AegisRegistryValuesSnapshot -Values @($snapshot) }
+        EnableCommand  = {
+            $isPortable = $false
+            try {
+                if (Get-CimInstance -ClassName Win32_Battery -ErrorAction SilentlyContinue) { $isPortable = $true }
+                $chassis = Get-CimInstance -ClassName Win32_SystemEnclosure -ErrorAction SilentlyContinue
+                if ($chassis.ChassisTypes -match '^(8|9|10|11|12|14|30|31|32)$') { $isPortable = $true }
+            } catch {}
+            if ($isPortable) {
+                Add-Type -AssemblyName System.Windows.Forms
+                $msg = "Se ha detectado que este equipo es un PORTATIL.`n`nDesactivar Power Throttling aumentara el consumo de bateria y temperatura.`n¿Deseas continuar de todos modos?"
+                if ([System.Windows.Forms.MessageBox]::Show($msg, "Advertencia de Energia", [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning) -ne 'Yes') {
+                    throw 'AEGIS_CANCELLED'
+                }
+            }
+            $ptPath = 'Registry::HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Power\PowerThrottling'
+            if (-not (Test-Path -LiteralPath $ptPath)) { New-Item -Path $ptPath -Force | Out-Null }
+            Set-ItemProperty -LiteralPath $ptPath -Name 'PowerThrottlingOff' -Value 1 -Type DWord -Force
+        }
+        DisableCommand = {
+            $ptPath = 'Registry::HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Power\PowerThrottling'
+            if (Test-Path -LiteralPath $ptPath) {
+                Set-ItemProperty -LiteralPath $ptPath -Name 'PowerThrottlingOff' -Value 0 -Type DWord -Force
+            }
+        }
+        CheckCommand   = {
+            $val = (Get-ItemProperty -LiteralPath 'Registry::HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Power\PowerThrottling' -Name 'PowerThrottlingOff' -ErrorAction SilentlyContinue).PowerThrottlingOff
+            return ($val -eq 1)
+        }
+        RestartNeeded  = "Reboot"
+    },
+    [PSCustomObject]@{
+        Name           = "Desactivar Actualizacion de Ultimo Acceso en NTFS (Ahorro SSD)"
+        Category       = "Rendimiento del Sistema"
+        Description    = "Impide que NTFS escriba la fecha de 'Ultimo acceso' cada vez que se lee un archivo. Reduce escrituras innecesarias en SSD y mejora la velocidad en carpetas grandes."
+        Method         = "Command"
+        SnapshotCommand = {
+            Get-AegisRegistryValuesSnapshot -Values @(
+                @{Path='Registry::HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\FileSystem'; Name='NtfsDisableLastAccessUpdate'}
+            )
+        }
+        RestoreCommand = { param($snapshot) Restore-AegisRegistryValuesSnapshot -Values @($snapshot) }
+        EnableCommand  = {
+            Invoke-AegisNativeProcess -FilePath 'fsutil.exe' -ArgumentList @('behavior','set','disablelastaccess','1') -TimeoutSeconds 60 -ValidExitCodes @(0) | Out-Null
+        }
+        DisableCommand = {
+            # 2 = Administrado por el sistema (comportamiento estandar de Windows 10/11)
+            Invoke-AegisNativeProcess -FilePath 'fsutil.exe' -ArgumentList @('behavior','set','disablelastaccess','2') -TimeoutSeconds 60 -ValidExitCodes @(0) | Out-Null
+        }
+        CheckCommand   = {
+            $val = (Get-ItemProperty -LiteralPath 'Registry::HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\FileSystem' -Name 'NtfsDisableLastAccessUpdate' -ErrorAction SilentlyContinue).NtfsDisableLastAccessUpdate
+            if ($null -eq $val) { return $false }
+            return (([int64]$val -band 3) -eq 1)
+        }
+        RestartNeeded  = "Reboot"
+    },
+    [PSCustomObject]@{
+        Name           = "Desactivar Almacenamiento Reservado de Windows (Recupera espacio variable)"
+        Category       = "Rendimiento del Sistema"
+        Description    = "Desactiva la reserva de espacio que Windows utiliza para facilitar las actualizaciones. El espacio recuperable varia segun el equipo y no necesariamente se libera de inmediato. ADVERTENCIA: las actualizaciones pueden requerir mas espacio libre; conserva margen suficiente y vuelve a activar la reserva si el equipo empieza a quedarse sin espacio."
+        Method         = "Command"
+        MinimumBuild   = 19041
+        RiskLevel      = "High"
+        SnapshotCommand = {
+            $currentReservedState = Get-AegisReservedStorageState
+            [ordered]@{ State = $currentReservedState }
+        }
+        RestoreCommand = {
+            param($snapshot)
+            if (-not $snapshot -or [string]$snapshot.State -notin @('Enabled', 'Disabled')) {
+                throw 'El respaldo no contiene un estado valido de Almacenamiento Reservado; se cancela la restauracion para evitar cambios a ciegas.'
+            }
+            Set-AegisReservedStorageState -State ([string]$snapshot.State)
+        }
+        EnableCommand  = {
+            # Enable en Aegis significa aplicar el ajuste: desactivar la reserva.
+            Set-AegisReservedStorageState -State 'Disabled'
+        }
+        DisableCommand = {
+            # Deshacer el ajuste vuelve a habilitar el almacenamiento reservado.
+            Set-AegisReservedStorageState -State 'Enabled'
+        }
+        CheckCommand   = {
+            $currentReservedState = Get-AegisReservedStorageState
+            return ($currentReservedState -eq 'Disabled')
+        }
+        RestartNeeded  = "Reboot"
+    },
 
 	# --- Categoria: Windows 11 UI y Nuevas Funciones ---
     [PSCustomObject]@{
         Name           = "Deshabilitar integracion de Windows Copilot"
         Category       = "Windows 11 UI"
-        Description    = "Desactiva la integracion mediante directiva sin desinstalar el paquete AppX, de modo que el cambio sea reversible. La disponibilidad de esta politica depende de la edicion y version de Windows."
-        Method         = "Registry"
+        Description    = "Desactiva y bloquea la integracion de Windows Copilot mediante directivas oficiales (compatible con Windows 11 22H2 hasta 26H2), de forma completamente reversible."
+        Method         = "Command"
         MinimumBuild   = 22000
-        RegistryPath   = "Registry::HKEY_CURRENT_USER\Software\Policies\Microsoft\Windows\WindowsCopilot"
-        RegistryKey    = "TurnOffWindowsCopilot"
-        EnabledValue   = 1
-        RegistryType   = "DWord"
+        SnapshotCommand = {
+            Get-AegisRegistryValuesSnapshot -Values @(
+                @{Path='Registry::HKEY_CURRENT_USER\Software\Policies\Microsoft\Windows\WindowsCopilot'; Name='TurnOffWindowsCopilot'},
+                @{Path='Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot'; Name='TurnOffWindowsCopilot'},
+                @{Path='Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot'; Name='RemoveMicrosoftCopilotApp'},
+                @{Path='Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\WindowsAI'; Name='RemoveMicrosoftCopilotApp'}
+            )
+        }
+        RestoreCommand = { param($snapshot) Restore-AegisRegistryValuesSnapshot -Values @($snapshot) }
+        EnableCommand  = {
+            $paths = @(
+                'Registry::HKEY_CURRENT_USER\Software\Policies\Microsoft\Windows\WindowsCopilot',
+                'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot',
+                'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\WindowsAI'
+            )
+            foreach ($p in $paths) { if (-not (Test-Path -LiteralPath $p)) { New-Item -Path $p -Force | Out-Null } }
+            Set-ItemProperty -LiteralPath $paths[0] -Name 'TurnOffWindowsCopilot' -Value 1 -Type DWord -Force
+            Set-ItemProperty -LiteralPath $paths[1] -Name 'TurnOffWindowsCopilot' -Value 1 -Type DWord -Force
+            Set-ItemProperty -LiteralPath $paths[1] -Name 'RemoveMicrosoftCopilotApp' -Value 1 -Type DWord -Force
+            Set-ItemProperty -LiteralPath $paths[2] -Name 'RemoveMicrosoftCopilotApp' -Value 1 -Type DWord -Force
+        }
+        DisableCommand = {
+            Remove-ItemProperty -LiteralPath 'Registry::HKEY_CURRENT_USER\Software\Policies\Microsoft\Windows\WindowsCopilot' -Name 'TurnOffWindowsCopilot' -Force -ErrorAction SilentlyContinue
+            Remove-ItemProperty -LiteralPath 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot' -Name 'TurnOffWindowsCopilot' -Force -ErrorAction SilentlyContinue
+            Remove-ItemProperty -LiteralPath 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot' -Name 'RemoveMicrosoftCopilotApp' -Force -ErrorAction SilentlyContinue
+            Remove-ItemProperty -LiteralPath 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\WindowsAI' -Name 'RemoveMicrosoftCopilotApp' -Force -ErrorAction SilentlyContinue
+        }
+        CheckCommand   = {
+            $v1 = (Get-ItemProperty -LiteralPath 'Registry::HKEY_CURRENT_USER\Software\Policies\Microsoft\Windows\WindowsCopilot' -Name 'TurnOffWindowsCopilot' -ErrorAction SilentlyContinue).TurnOffWindowsCopilot
+            $v2 = (Get-ItemProperty -LiteralPath 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot' -Name 'RemoveMicrosoftCopilotApp' -ErrorAction SilentlyContinue).RemoveMicrosoftCopilotApp
+            return ($v1 -eq 1 -and $v2 -eq 1)
+        }
         RestartNeeded  = "Explorer"
     },
     [PSCustomObject]@{
         Name           = "Alineacion Clasica de Barra de Tareas (Izquierda)"
         Category       = "Windows 11 UI"
-        Description    = "Mueve el boton de Inicio y los iconos a la izquierda, restaurando el flujo de trabajo clasico. (Protegido: Solo aplica en Windows 11, en W10 ya es el defecto)."
+        Description    = "Mueve el boton de Inicio y los iconos a la izquierda, restaurando el flujo de trabajo clasico. (Solo aplica en Windows 11)."
         Method         = "Command"
+        MinimumBuild   = 22000
         EnableCommand  = {
-            # 1. Verificacion de Version: Windows 11 comienza en la Build 22000
             $currentBuild = [Environment]::OSVersion.Version.Build
             if ($currentBuild -lt 22000) {
                 Write-Warning "Este ajuste es exclusivo para Windows 11."
-                Write-Warning "Tu version actual (Windows 10) ya tiene la alineacion a la izquierda por defecto."
-                return
+                throw 'AEGIS_CANCELLED'
             }
-
-            # 2. Aplicar alineacion a la izquierda (0)
             Set-ItemProperty -Path "Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name "TaskbarAl" -Value 0 -Type DWord -Force
         }
         DisableCommand = {
-            # Restaurar al centro (1) - Valor por defecto de Windows 11
-            # Solo intentamos cambiarlo si estamos en Windows 11 para evitar errores
             if ([Environment]::OSVersion.Version.Build -ge 22000) {
                 Set-ItemProperty -Path "Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name "TaskbarAl" -Value 1 -Type DWord -Force
             }
@@ -653,8 +840,9 @@ $script:SystemTweaks = @(
     [PSCustomObject]@{
         Name           = "Ocultar Icono de Chat/Teams en Barra de Tareas"
         Category       = "Windows 11 UI"
-        Description    = "Elimina el icono de Chat (Teams personal) de la barra de tareas usando la directiva de sistema moderna (compatible con 23H2/24H2)."
+        Description    = "Elimina el icono de Chat (Teams personal) de la barra de tareas usando la directiva de sistema moderna (compatible con 23H2 hasta 26H2)."
         Method         = "Command"
+        MinimumBuild   = 22000
         EnableCommand  = {
             $policyPath = "Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\Windows Chat"
             if (-not (Test-Path $policyPath)) { New-Item -Path $policyPath -Force | Out-Null }
@@ -669,7 +857,6 @@ $script:SystemTweaks = @(
             }
         }
         CheckCommand   = {
-            if ([Environment]::OSVersion.Version.Build -lt 22000) { return 'NotApplicable' }
             $val = (Get-ItemProperty -Path "Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\Windows Chat" -Name "ChatIcon" -ErrorAction SilentlyContinue).ChatIcon
             return ($val -eq 3)
         }
@@ -680,6 +867,7 @@ $script:SystemTweaks = @(
         Category       = "Windows 11 UI"
         Description    = "Evita que aparezcan recomendaciones promocionadas, consejos y accesos directos no solicitados en el menu de Inicio."
         Method         = "Registry"
+        MinimumBuild   = 22000
         RegistryPath   = "Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
         RegistryKey    = "Start_IrisRecommendations"
         EnabledValue   = 0
@@ -734,8 +922,9 @@ $script:SystemTweaks = @(
 	[PSCustomObject]@{
         Name           = "Eliminar Seccion 'Recomendado' del Menu Inicio"
         Category       = "Windows 11 UI"
-        Description    = "Elimina la lista de archivos recientes y aplicaciones nuevas del Menu Inicio, dejandolo ms limpio. (Efectivo en W11 SE/Pro/Enterprise)."
+        Description    = "Elimina la lista de archivos recientes y aplicaciones nuevas del Menu Inicio, dejandolo mas limpio. (Efectivo en W11 SE/Pro/Enterprise)."
         Method         = "Command"
+        MinimumBuild   = 22000
         EnableCommand  = {
             $path = "Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\Explorer"
             if (-not (Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
@@ -750,6 +939,151 @@ $script:SystemTweaks = @(
             return ($val -eq 1)
         }
         RestartNeeded  = "Explorer"
+    },
+    [PSCustomObject]@{
+        Name           = "Activar Vista Compacta en el Explorador de Archivos"
+        Category       = "Windows 11 UI"
+        Description    = "Reduce el espaciado inflado entre filas y elementos del Explorador de Windows 11, mostrando mas archivos en pantalla."
+        Method         = "Registry"
+        MinimumBuild   = 22000
+        RegistryPath   = "Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
+        RegistryKey    = "UseCompactMode"
+        EnabledValue   = 1
+        DefaultValue   = 0
+        RegistryType   = "DWord"
+        RestartNeeded  = "Explorer"
+    },
+    [PSCustomObject]@{
+        Name           = "Ocultar 'Galeria' del Panel de Navegacion del Explorador"
+        Category       = "Windows 11 UI"
+        Description    = "Quita el acceso 'Galeria' de la barra lateral del Explorador de Windows 11 (23H2 hasta 26H2) sin afectar tus archivos de imagenes."
+        Method         = "Command"
+        MinimumBuild   = 22621
+        SnapshotCommand = {
+            Get-AegisRegistryValuesSnapshot -Values @(
+                @{Path='Registry::HKEY_CURRENT_USER\Software\Classes\CLSID\{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}'; Name='System.IsPinnedToNameSpaceTree'}
+            )
+        }
+        RestoreCommand = { param($snapshot) Restore-AegisRegistryValuesSnapshot -Values @($snapshot) }
+        EnableCommand  = {
+            $galPath = 'Registry::HKEY_CURRENT_USER\Software\Classes\CLSID\{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}'
+            if (-not (Test-Path -LiteralPath $galPath)) { New-Item -Path $galPath -Force | Out-Null }
+            Set-ItemProperty -LiteralPath $galPath -Name 'System.IsPinnedToNameSpaceTree' -Value 0 -Type DWord -Force
+        }
+        DisableCommand = {
+            $galPath = 'Registry::HKEY_CURRENT_USER\Software\Classes\CLSID\{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}'
+            if (Test-Path -LiteralPath $galPath) {
+                Set-ItemProperty -LiteralPath $galPath -Name 'System.IsPinnedToNameSpaceTree' -Value 1 -Type DWord -Force
+            }
+        }
+        CheckCommand   = {
+            $val = (Get-ItemProperty -LiteralPath 'Registry::HKEY_CURRENT_USER\Software\Classes\CLSID\{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}' -Name 'System.IsPinnedToNameSpaceTree' -ErrorAction SilentlyContinue).'System.IsPinnedToNameSpaceTree'
+            return ($val -eq 0)
+        }
+        RestartNeeded  = "Explorer"
+    },
+    [PSCustomObject]@{
+        Name           = "Ocultar Notificaciones de Cuenta Microsoft en Menu Inicio"
+        Category       = "Windows 11 UI"
+        Description    = "Elimina los avisos promocionales, recordatorios de OneDrive/respaldo e insignias en el perfil de usuario del Menu Inicio (Windows 11 23H2-26H2)."
+        Method         = "Registry"
+        MinimumBuild   = 22621
+        RegistryPath   = "Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
+        RegistryKey    = "Start_AccountNotifications"
+        EnabledValue   = 0
+        DefaultValue   = 1
+        RegistryType   = "DWord"
+        RestartNeeded  = "None"
+    },
+    [PSCustomObject]@{
+        Name           = "Ocultar Panel de Enlace Movil (Phone Link) en Menu Inicio"
+        Category       = "Windows 11 UI"
+        Description    = "Oculta el panel lateral de dispositivos moviles incrustado en el Menu Inicio de Windows 11 (24H2-26H2)."
+        Method         = "Registry"
+        MinimumBuild   = 22621
+        RegistryPath   = "Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Start"
+        RegistryKey    = "RightCompanionToggledOpen"
+        EnabledValue   = 0
+        DefaultValue   = 1
+        RegistryType   = "DWord"
+        RestartNeeded  = "Explorer"
+    },
+    [PSCustomObject]@{
+        Name           = "Deshabilitar 'Click to Do' (IA en Pantalla - 24H2 a 26H2)"
+        Category       = "Windows 11 UI"
+        Description    = "Desactiva la funcion de analisis de texto/imagenes en pantalla 'Click to Do' mediante directivas oficiales de Windows AI (Windows 11 24H2-26H2)."
+        Method         = "Command"
+        MinimumBuild   = 26100
+        SnapshotCommand = {
+            Get-AegisRegistryValuesSnapshot -Values @(
+                @{Path='Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\WindowsAI'; Name='DisableClickToDo'},
+                @{Path='Registry::HKEY_CURRENT_USER\Software\Policies\Microsoft\Windows\WindowsAI'; Name='DisableClickToDo'}
+            )
+        }
+        RestoreCommand = { param($snapshot) Restore-AegisRegistryValuesSnapshot -Values @($snapshot) }
+        EnableCommand  = {
+            $lmPath = 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\WindowsAI'
+            $cuPath = 'Registry::HKEY_CURRENT_USER\Software\Policies\Microsoft\Windows\WindowsAI'
+            if (-not (Test-Path -LiteralPath $lmPath)) { New-Item -Path $lmPath -Force | Out-Null }
+            if (-not (Test-Path -LiteralPath $cuPath)) { New-Item -Path $cuPath -Force | Out-Null }
+            Set-ItemProperty -LiteralPath $lmPath -Name 'DisableClickToDo' -Value 1 -Type DWord -Force
+            Set-ItemProperty -LiteralPath $cuPath -Name 'DisableClickToDo' -Value 1 -Type DWord -Force
+        }
+        DisableCommand = {
+            Remove-ItemProperty -LiteralPath 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\WindowsAI' -Name 'DisableClickToDo' -Force -ErrorAction SilentlyContinue
+            Remove-ItemProperty -LiteralPath 'Registry::HKEY_CURRENT_USER\Software\Policies\Microsoft\Windows\WindowsAI' -Name 'DisableClickToDo' -Force -ErrorAction SilentlyContinue
+        }
+        CheckCommand   = {
+            $vLm = (Get-ItemProperty -LiteralPath 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\WindowsAI' -Name 'DisableClickToDo' -ErrorAction SilentlyContinue).DisableClickToDo
+            $vCu = (Get-ItemProperty -LiteralPath 'Registry::HKEY_CURRENT_USER\Software\Policies\Microsoft\Windows\WindowsAI' -Name 'DisableClickToDo' -ErrorAction SilentlyContinue).DisableClickToDo
+            return ($vLm -eq 1 -and $vCu -eq 1)
+        }
+        RestartNeeded  = "Explorer"
+    },
+    [PSCustomObject]@{
+        Name           = "Deshabilitar Funciones de IA en Paint y Bloc de Notas (24H2-26H2)"
+        Category       = "Windows 11 UI"
+        Description    = "Desactiva Cocreator, Image Creator y Relleno Generativo en Paint, asi como las funciones de IA en el Bloc de Notas mediante directivas oficiales."
+        Method         = "Command"
+        MinimumBuild   = 22621
+        SnapshotCommand = {
+            $paintPath = 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint'
+            $notepadPath = 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\WindowsNotepad'
+            Get-AegisRegistryValuesSnapshot -Values @(
+                @{Path=$paintPath; Name='DisableCocreator'},
+                @{Path=$paintPath; Name='DisableImageCreator'},
+                @{Path=$paintPath; Name='DisableGenerativeFill'},
+                @{Path=$notepadPath; Name='DisableAIFeatures'}
+            )
+        }
+        RestoreCommand = { param($snapshot) Restore-AegisRegistryValuesSnapshot -Values @($snapshot) }
+        EnableCommand  = {
+            $paintPath = 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint'
+            $notepadPath = 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\WindowsNotepad'
+            if (-not (Test-Path -LiteralPath $paintPath)) { New-Item -Path $paintPath -Force | Out-Null }
+            if (-not (Test-Path -LiteralPath $notepadPath)) { New-Item -Path $notepadPath -Force | Out-Null }
+            Set-ItemProperty -LiteralPath $paintPath -Name 'DisableCocreator' -Value 1 -Type DWord -Force
+            Set-ItemProperty -LiteralPath $paintPath -Name 'DisableImageCreator' -Value 1 -Type DWord -Force
+            Set-ItemProperty -LiteralPath $paintPath -Name 'DisableGenerativeFill' -Value 1 -Type DWord -Force
+            Set-ItemProperty -LiteralPath $notepadPath -Name 'DisableAIFeatures' -Value 1 -Type DWord -Force
+        }
+        DisableCommand = {
+            $paintPath = 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint'
+            $notepadPath = 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\WindowsNotepad'
+            Remove-ItemProperty -LiteralPath $paintPath -Name 'DisableCocreator' -Force -ErrorAction SilentlyContinue
+            Remove-ItemProperty -LiteralPath $paintPath -Name 'DisableImageCreator' -Force -ErrorAction SilentlyContinue
+            Remove-ItemProperty -LiteralPath $paintPath -Name 'DisableGenerativeFill' -Force -ErrorAction SilentlyContinue
+            Remove-ItemProperty -LiteralPath $notepadPath -Name 'DisableAIFeatures' -Force -ErrorAction SilentlyContinue
+        }
+        CheckCommand   = {
+            $paintPath = 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint'
+            $notepadPath = 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\WindowsNotepad'
+            $v1 = (Get-ItemProperty -LiteralPath $paintPath -Name 'DisableCocreator' -ErrorAction SilentlyContinue).DisableCocreator
+            $v2 = (Get-ItemProperty -LiteralPath $paintPath -Name 'DisableGenerativeFill' -ErrorAction SilentlyContinue).DisableGenerativeFill
+            $v3 = (Get-ItemProperty -LiteralPath $notepadPath -Name 'DisableAIFeatures' -ErrorAction SilentlyContinue).DisableAIFeatures
+            return ($v1 -eq 1 -and $v2 -eq 1 -and $v3 -eq 1)
+        }
+        RestartNeeded  = "None"
     },
 
 	# --- Categoria: Red y Latencia (TCP/IP Avanzado) ---
@@ -807,14 +1141,15 @@ $script:SystemTweaks = @(
         Hidden         = $true
         RegistryPath   = "Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile"
         RegistryKey    = "NetworkThrottlingIndex"
-        EnabledValue   = '4294967295'
+        EnabledValue   = 4294967295
+        DefaultValue   = 10
         RegistryType   = "DWord"
         RestartNeeded  = "Reboot"
     },
 	[PSCustomObject]@{
         Name           = "Deshabilitar Servicio NDU"
         Category       = "Rendimiento de Red"
-        Description    = "Desactiva el servicio de monitorizacion de red (NDU),"
+        Description    = "Desactiva el servicio de monitorizacion de uso de datos de red (NDU), util en casos especificos de fuga de memoria en adaptadores compatibles."
         Method         = "Registry"
         Hidden         = $true
         RegistryPath   = "Registry::HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\Ndu"
@@ -832,10 +1167,10 @@ $script:SystemTweaks = @(
         Hidden         = $true
         EnableCommand  = { 
             Import-Module NetAdapter -ErrorAction SilentlyContinue
-            # Metodo universal (driver)
-            Get-NetAdapter -Physical | Set-NetAdapterAdvancedProperty -RegistryKeyword '*IPChecksumOffload' -RegistryValue '1' -ErrorAction SilentlyContinue
-            Get-NetAdapter -Physical | Set-NetAdapterAdvancedProperty -RegistryKeyword '*TCPChecksumOffloadIPv4' -RegistryValue '1' -ErrorAction SilentlyContinue
-            Get-NetAdapter -Physical | Set-NetAdapterAdvancedProperty -RegistryKeyword '*UDPChecksumOffloadIPv4' -RegistryValue '1' -ErrorAction SilentlyContinue
+            # Metodo universal (driver): 3 = Rx & Tx Enabled
+            Get-NetAdapter -Physical | Set-NetAdapterAdvancedProperty -RegistryKeyword '*IPChecksumOffload' -RegistryValue '3' -ErrorAction SilentlyContinue
+            Get-NetAdapter -Physical | Set-NetAdapterAdvancedProperty -RegistryKeyword '*TCPChecksumOffloadIPv4' -RegistryValue '3' -ErrorAction SilentlyContinue
+            Get-NetAdapter -Physical | Set-NetAdapterAdvancedProperty -RegistryKeyword '*UDPChecksumOffloadIPv4' -RegistryValue '3' -ErrorAction SilentlyContinue
         }
         DisableCommand = { 
             Import-Module NetAdapter -ErrorAction SilentlyContinue
@@ -848,7 +1183,7 @@ $script:SystemTweaks = @(
             Import-Module NetAdapter -ErrorAction SilentlyContinue
             $prop = Get-NetAdapter -Physical | Get-NetAdapterAdvancedProperty -RegistryKeyword '*TCPChecksumOffloadIPv4' -ErrorAction SilentlyContinue | Select-Object -First 1
             if ($null -eq $prop) { return 'NotApplicable' }
-            return ($prop.RegistryValue -eq '1')
+            return ($prop.RegistryValue -in @('1','2','3'))
         }
         RestartNeeded  = "None"
     },
@@ -932,7 +1267,7 @@ $script:SystemTweaks = @(
                 
                 # Si encontramos configuracion, verificamos si esta activo para IPv4 o IPv6
                 if ($rscStatus) {
-                    return ($rscStatus.IPv4Enabled -eq $true -or $rscStatus.IPv6Enabled -eq $true)
+                    return (@($rscStatus | Where-Object { $_.IPv4Enabled -eq $true -or $_.IPv6Enabled -eq $true }).Count -gt 0)
                 }
                 return $false
             } catch {
@@ -1030,9 +1365,13 @@ $script:SystemTweaks = @(
             }
         }
         CheckCommand   = {
-            # Consideramos que el ajuste esta "Activado" (Seguro) si:
-            $feat = Get-WindowsOptionalFeature -Online -FeatureName "MicrosoftWindowsPowerShellV2" -ErrorAction SilentlyContinue
-            return ($null -eq $feat -or $feat.State -eq 'Disabled')
+            try {
+                # Consideramos que el ajuste esta "Activado" (Seguro) si no existe o esta Disabled
+                $feat = Get-WindowsOptionalFeature -Online -FeatureName "MicrosoftWindowsPowerShellV2" -ErrorAction Stop
+                return ($null -eq $feat -or $feat.State -eq 'Disabled')
+            } catch {
+                return 'NotApplicable'
+            }
         }
         RestartNeeded  = "Reboot"
     },
@@ -1110,6 +1449,69 @@ $script:SystemTweaks = @(
         }
         RestartNeeded  = "Reboot"
     },
+    [PSCustomObject]@{
+        Name           = "Activar Proteccion contra Apps No Deseadas (PUA) en Defender"
+        Category       = "Seguridad"
+        Description    = "Activa el bloqueo de aplicaciones potencialmente no deseadas (adware, instaladores con bloatware empaquetado y mineros ocultos) en Microsoft Defender."
+        Method         = "Command"
+        EnableCommand  = {
+            if ((Get-Service -Name "WinDefend" -ErrorAction SilentlyContinue).Status -ne 'Running') {
+                Write-Warning "Windows Defender no esta activo."
+                return
+            }
+            Set-MpPreference -PUAProtection Enabled -ErrorAction Stop
+        }
+        DisableCommand = {
+            if ((Get-Service -Name "WinDefend" -ErrorAction SilentlyContinue).Status -ne 'Running') {
+                Write-Warning "Windows Defender no esta activo."
+                return
+            }
+            Set-MpPreference -PUAProtection Disabled -ErrorAction Stop
+        }
+        CheckCommand   = {
+            try {
+                if ((Get-Service -Name "WinDefend" -ErrorAction Stop).Status -ne 'Running') { return 'NotApplicable' }
+                return ((Get-MpPreference -ErrorAction Stop).PUAProtection -eq 1)
+            } catch {
+                return 'NotApplicable'
+            }
+        }
+        RestartNeeded  = "None"
+    },
+    [PSCustomObject]@{
+        Name           = "Desactivar Protocolo LLMNR (Proteccion Anti-Spoofing LAN/Wi-Fi)"
+        Category       = "Seguridad"
+        Description    = "Desactiva la resolucion de nombres multicast LLMNR (recomendacion oficial de Microsoft) para mitigar ataques de suplantacion y captura de hashes NTLM en redes locales/publicas."
+        Method         = "Registry"
+        RegistryPath   = "Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient"
+        RegistryKey    = "EnableMulticast"
+        EnabledValue   = 0
+        RegistryType   = "DWord"
+        RestartNeeded  = "None"
+    },
+    [PSCustomObject]@{
+        Name           = "Deshabilitar AutoRun en Unidades Extraibles (Seguridad USB)"
+        Category       = "Seguridad"
+        Description    = "Bloquea la ejecucion automatica (AutoRun) en todos los tipos de unidades extraibles y de red para prevenir propagacion de malware por USB."
+        Method         = "Registry"
+        RegistryPath   = "Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer"
+        RegistryKey    = "NoDriveTypeAutoRun"
+        EnabledValue   = 255
+        RegistryType   = "DWord"
+        RestartNeeded  = "Session"
+    },
+    [PSCustomObject]@{
+        Name           = "Deshabilitar Asistencia Remota de Windows"
+        Category       = "Seguridad"
+        Description    = "Impide conexiones entrantes de Asistencia Remota de Windows, reduciendo la superficie de ataque en equipos domesticos."
+        Method         = "Registry"
+        RegistryPath   = "Registry::HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Remote Assistance"
+        RegistryKey    = "fAllowToGetHelp"
+        EnabledValue   = 0
+        DefaultValue   = 1
+        RegistryType   = "DWord"
+        RestartNeeded  = "None"
+    },
 
     # --- Categoria: Privacidad y Telemetria ---
     [PSCustomObject]@{
@@ -1138,12 +1540,36 @@ $script:SystemTweaks = @(
     [PSCustomObject]@{
         Name           = "Deshabilitar Windows Recall (Snapshots de IA)"
         Category       = "Privacidad y Telemetria"
-        Description    = "Evita que el sistema guarde 'snapshots' de tu actividad para la funcion de IA Recall, protegiendo tu privacidad. (Directiva Oficial)"
-        Method         = "Registry"
-        RegistryPath   = "Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\WindowsAI"
-        RegistryKey    = "DisableAIDataAnalysis"
-        EnabledValue   = 1
-        RegistryType   = "DWord"
+        Description    = "Bloquea por completo Windows Recall y el guardado de capturas de IA mediante las directivas oficiales de Windows 11 24H2-26H2 (DisableAIDataAnalysis + AllowRecallEnablement)."
+        Method         = "Command"
+        MinimumBuild   = 22000
+        SnapshotCommand = {
+            $aiPath = 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\WindowsAI'
+            Get-AegisRegistryValuesSnapshot -Values @(
+                @{Path=$aiPath; Name='DisableAIDataAnalysis'},
+                @{Path=$aiPath; Name='AllowRecallEnablement'}
+            )
+        }
+        RestoreCommand = { param($snapshot) Restore-AegisRegistryValuesSnapshot -Values @($snapshot) }
+        EnableCommand  = {
+            $aiPath = 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\WindowsAI'
+            if (-not (Test-Path -LiteralPath $aiPath)) { New-Item -Path $aiPath -Force | Out-Null }
+            Set-ItemProperty -LiteralPath $aiPath -Name 'DisableAIDataAnalysis' -Value 1 -Type DWord -Force
+            Set-ItemProperty -LiteralPath $aiPath -Name 'AllowRecallEnablement' -Value 0 -Type DWord -Force
+        }
+        DisableCommand = {
+            $aiPath = 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\WindowsAI'
+            if (Test-Path -LiteralPath $aiPath) {
+                Remove-ItemProperty -LiteralPath $aiPath -Name 'DisableAIDataAnalysis' -Force -ErrorAction SilentlyContinue
+                Remove-ItemProperty -LiteralPath $aiPath -Name 'AllowRecallEnablement' -Force -ErrorAction SilentlyContinue
+            }
+        }
+        CheckCommand   = {
+            $aiPath = 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\WindowsAI'
+            $v1 = (Get-ItemProperty -LiteralPath $aiPath -Name 'DisableAIDataAnalysis' -ErrorAction SilentlyContinue).DisableAIDataAnalysis
+            $v2 = (Get-ItemProperty -LiteralPath $aiPath -Name 'AllowRecallEnablement' -ErrorAction SilentlyContinue).AllowRecallEnablement
+            return ($v1 -eq 1 -and $v2 -eq 0)
+        }
         RestartNeeded  = "Reboot"
     },
     [PSCustomObject]@{
@@ -1258,7 +1684,9 @@ $script:SystemTweaks = @(
             Get-ScheduledTask -TaskPath "\Microsoft\Windows\Customer Experience Improvement Program\" -ErrorAction SilentlyContinue | Disable-ScheduledTask
             
             # Registro
-            Set-ItemProperty -Path "Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\DataCollection" -Name "AllowTelemetry" -Value 0 -Type DWord -Force
+            $dcPath = "Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\DataCollection"
+            if (-not (Test-Path $dcPath)) { New-Item -Path $dcPath -Force | Out-Null }
+            Set-ItemProperty -Path $dcPath -Name "AllowTelemetry" -Value 0 -Type DWord -Force
             
             # Servicio 1: DiagTrack
             Set-Service -Name "DiagTrack" -StartupType Disabled -ErrorAction SilentlyContinue
@@ -1316,8 +1744,23 @@ $script:SystemTweaks = @(
 	[PSCustomObject]@{
         Name           = "Aplicar Politicas Restrictivas a Microsoft Edge (Debloat)"
         Category       = "Privacidad y Telemetria"
-        Description    = "Aplica un conjunto de politicas para reducir la telemetria y funciones no deseadas en Edge (Colecciones, Recompensas, etc.)."
+        Description    = "Aplica un conjunto de politicas para reducir la telemetria, bloquear procesos en segundo plano al cerrar Edge (BackgroundMode + StartupBoost) y ocultar funciones no deseadas (Colecciones, Shopping, Recompensas)."
         Method         = "Command"
+        SnapshotCommand = {
+            $edgePath = "Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Edge"
+            Get-AegisRegistryValuesSnapshot -Values @(
+                @{Path=$edgePath; Name='ShowRecommendationsEnabled'},
+                @{Path=$edgePath; Name='HideFirstRunExperience'},
+                @{Path=$edgePath; Name='EdgeCollectionsEnabled'},
+                @{Path=$edgePath; Name='EdgeShoppingAssistantEnabled'},
+                @{Path=$edgePath; Name='ShowMicrosoftRewards'},
+                @{Path=$edgePath; Name='StartupBoostEnabled'},
+                @{Path=$edgePath; Name='BackgroundModeEnabled'},
+                @{Path=$edgePath; Name='SendSiteInfoToImproveServices'},
+                @{Path=$edgePath; Name='CryptoWalletEnabled'}
+            )
+        }
+        RestoreCommand = { param($snapshot) Restore-AegisRegistryValuesSnapshot -Values @($snapshot) }
         EnableCommand  = {
             $policyPath = "Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Edge"
             if (-not (Test-Path $policyPath)) { New-Item -Path $policyPath -Force | Out-Null }
@@ -1327,6 +1770,7 @@ $script:SystemTweaks = @(
             Set-ItemProperty -Path $policyPath -Name "EdgeShoppingAssistantEnabled" -Value 0 -Type DWord -Force
             Set-ItemProperty -Path $policyPath -Name "ShowMicrosoftRewards" -Value 0 -Type DWord -Force
             Set-ItemProperty -Path $policyPath -Name "StartupBoostEnabled" -Value 0 -Type DWord -Force
+            Set-ItemProperty -Path $policyPath -Name "BackgroundModeEnabled" -Value 0 -Type DWord -Force
             Set-ItemProperty -Path $policyPath -Name "SendSiteInfoToImproveServices" -Value 0 -Type DWord -Force
             Set-ItemProperty -Path $policyPath -Name "CryptoWalletEnabled" -Value 0 -Type DWord -Force
         }
@@ -1339,13 +1783,16 @@ $script:SystemTweaks = @(
                 Remove-ItemProperty -Path $policyPath -Name "EdgeShoppingAssistantEnabled" -Force -ErrorAction SilentlyContinue
                 Remove-ItemProperty -Path $policyPath -Name "ShowMicrosoftRewards" -Force -ErrorAction SilentlyContinue
                 Remove-ItemProperty -Path $policyPath -Name "StartupBoostEnabled" -Force -ErrorAction SilentlyContinue
+                Remove-ItemProperty -Path $policyPath -Name "BackgroundModeEnabled" -Force -ErrorAction SilentlyContinue
                 Remove-ItemProperty -Path $policyPath -Name "SendSiteInfoToImproveServices" -Force -ErrorAction SilentlyContinue
                 Remove-ItemProperty -Path $policyPath -Name "CryptoWalletEnabled" -Force -ErrorAction SilentlyContinue
             }
         }
         CheckCommand   = {
-            $val = (Get-ItemProperty -Path "Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Edge" -Name "StartupBoostEnabled" -ErrorAction SilentlyContinue).StartupBoostEnabled
-            return $val -eq 0
+            $edgePath = "Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Edge"
+            $v1 = (Get-ItemProperty -Path $edgePath -Name "StartupBoostEnabled" -ErrorAction SilentlyContinue).StartupBoostEnabled
+            $v2 = (Get-ItemProperty -Path $edgePath -Name "BackgroundModeEnabled" -ErrorAction SilentlyContinue).BackgroundModeEnabled
+            return ($v1 -eq 0 -and $v2 -eq 0)
         }
         RestartNeeded  = "None"
     },
@@ -1408,10 +1855,14 @@ $script:SystemTweaks = @(
             $pathLM = "Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\Windows Search"
             Remove-ItemProperty -Path $pathLM -Name "DisableWebSearch" -ErrorAction SilentlyContinue
             Remove-ItemProperty -Path $pathLM -Name "ConnectedSearchUseWeb" -ErrorAction SilentlyContinue
+            Remove-ItemProperty -Path $pathLM -Name "AllowCortana" -ErrorAction SilentlyContinue
             
             # Revierte cambios HKCU
             $pathCU = "Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Search"
-            Set-ItemProperty -Path $pathCU -Name "BingSearchEnabled" -Value 1 -Type DWord -Force
+            if (Test-Path $pathCU) {
+                Set-ItemProperty -Path $pathCU -Name "BingSearchEnabled" -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue
+                Remove-ItemProperty -Path $pathCU -Name "CortanaConsent" -ErrorAction SilentlyContinue
+            }
         }
         CheckCommand   = {
             $val = (Get-ItemProperty -Path "Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\Windows Search" -Name "DisableWebSearch" -ErrorAction SilentlyContinue).DisableWebSearch
@@ -1430,6 +1881,141 @@ $script:SystemTweaks = @(
         DefaultValue   = 0
         RegistryType   = "DWord"
         RestartNeeded  = "Reboot"
+    },
+    [PSCustomObject]@{
+        Name           = "Desactivar Consejos, Anuncios en Configuracion y Pantalla Post-Update"
+        Category       = "Privacidad y Telemetria"
+        Description    = "Desactiva anuncios/consejos en Configuracion, banners de OneDrive en el Explorador, sugerencias de contenido y la pantalla 'Finalicemos la configuracion' (Windows 10 y 11 hasta 26H2)."
+        Method         = "Command"
+        SnapshotCommand = {
+            $cdm = 'Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'
+            $adv = 'Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
+            $eng = 'Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement'
+            Get-AegisRegistryValuesSnapshot -Values @(
+                @{Path=$cdm; Name='SubscribedContent-310093Enabled'},
+                @{Path=$cdm; Name='SubscribedContent-338388Enabled'},
+                @{Path=$cdm; Name='SubscribedContent-338389Enabled'},
+                @{Path=$cdm; Name='SubscribedContent-338393Enabled'},
+                @{Path=$cdm; Name='SubscribedContent-353694Enabled'},
+                @{Path=$cdm; Name='SubscribedContent-353696Enabled'},
+                @{Path=$cdm; Name='SubscribedContent-353698Enabled'},
+                @{Path=$cdm; Name='SoftLandingEnabled'},
+                @{Path=$cdm; Name='SilentInstalledAppsEnabled'},
+                @{Path=$cdm; Name='SystemPaneSuggestionsEnabled'},
+                @{Path=$adv; Name='ShowSyncProviderNotifications'},
+                @{Path=$eng; Name='ScoobeSystemSettingEnabled'}
+            )
+        }
+        RestoreCommand = { param($snapshot) Restore-AegisRegistryValuesSnapshot -Values @($snapshot) }
+        EnableCommand  = {
+            $cdm = 'Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'
+            $adv = 'Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
+            $eng = 'Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement'
+            foreach ($p in @($cdm, $adv, $eng)) { if (-not (Test-Path -LiteralPath $p)) { New-Item -Path $p -Force | Out-Null } }
+            foreach ($k in @(
+                'SubscribedContent-310093Enabled','SubscribedContent-338388Enabled','SubscribedContent-338389Enabled',
+                'SubscribedContent-338393Enabled','SubscribedContent-353694Enabled','SubscribedContent-353696Enabled',
+                'SubscribedContent-353698Enabled','SoftLandingEnabled','SilentInstalledAppsEnabled','SystemPaneSuggestionsEnabled'
+            )) {
+                Set-ItemProperty -LiteralPath $cdm -Name $k -Value 0 -Type DWord -Force
+            }
+            Set-ItemProperty -LiteralPath $adv -Name 'ShowSyncProviderNotifications' -Value 0 -Type DWord -Force
+            Set-ItemProperty -LiteralPath $eng -Name 'ScoobeSystemSettingEnabled' -Value 0 -Type DWord -Force
+        }
+        DisableCommand = {
+            $cdm = 'Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'
+            $adv = 'Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
+            $eng = 'Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement'
+            if (Test-Path -LiteralPath $cdm) {
+                foreach ($k in @(
+                    'SubscribedContent-310093Enabled','SubscribedContent-338388Enabled','SubscribedContent-338389Enabled',
+                    'SubscribedContent-338393Enabled','SubscribedContent-353694Enabled','SubscribedContent-353696Enabled',
+                    'SubscribedContent-353698Enabled','SoftLandingEnabled','SilentInstalledAppsEnabled','SystemPaneSuggestionsEnabled'
+                )) {
+                    Set-ItemProperty -LiteralPath $cdm -Name $k -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue
+                }
+            }
+            if (Test-Path -LiteralPath $adv) { Set-ItemProperty -LiteralPath $adv -Name 'ShowSyncProviderNotifications' -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue }
+            if (Test-Path -LiteralPath $eng) { Set-ItemProperty -LiteralPath $eng -Name 'ScoobeSystemSettingEnabled' -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue }
+        }
+        CheckCommand   = {
+            $cdm = 'Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'
+            $adv = 'Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
+            $eng = 'Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement'
+            $v1 = (Get-ItemProperty -LiteralPath $cdm -Name 'SubscribedContent-338393Enabled' -ErrorAction SilentlyContinue).'SubscribedContent-338393Enabled'
+            $v2 = (Get-ItemProperty -LiteralPath $adv -Name 'ShowSyncProviderNotifications' -ErrorAction SilentlyContinue).ShowSyncProviderNotifications
+            $v3 = (Get-ItemProperty -LiteralPath $eng -Name 'ScoobeSystemSettingEnabled' -ErrorAction SilentlyContinue).ScoobeSystemSettingEnabled
+            return ($v1 -eq 0 -and $v2 -eq 0 -and $v3 -eq 0)
+        }
+        RestartNeeded  = "Explorer"
+    },
+    [PSCustomObject]@{
+        Name           = "Desactivar Experiencias Personalizadas con Datos de Diagnostico"
+        Category       = "Privacidad y Telemetria"
+        Description    = "Impide que Microsoft utilice tus datos de diagnostico para mostrar anuncios, sugerencias y recomendaciones personalizadas."
+        Method         = "Command"
+        SnapshotCommand = {
+            Get-AegisRegistryValuesSnapshot -Values @(
+                @{Path='Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Privacy'; Name='TailoredExperiencesWithDiagnosticDataEnabled'},
+                @{Path='Registry::HKEY_CURRENT_USER\Software\Policies\Microsoft\Windows\CloudContent'; Name='DisableTailoredExperiencesWithDiagnosticData'},
+                @{Path='Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\CloudContent'; Name='DisableTailoredExperiencesWithDiagnosticData'}
+            )
+        }
+        RestoreCommand = { param($snapshot) Restore-AegisRegistryValuesSnapshot -Values @($snapshot) }
+        EnableCommand  = {
+            $priv = 'Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Privacy'
+            $ccCu = 'Registry::HKEY_CURRENT_USER\Software\Policies\Microsoft\Windows\CloudContent'
+            $ccLm = 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\CloudContent'
+            foreach ($p in @($priv, $ccCu, $ccLm)) { if (-not (Test-Path -LiteralPath $p)) { New-Item -Path $p -Force | Out-Null } }
+            Set-ItemProperty -LiteralPath $priv -Name 'TailoredExperiencesWithDiagnosticDataEnabled' -Value 0 -Type DWord -Force
+            Set-ItemProperty -LiteralPath $ccCu -Name 'DisableTailoredExperiencesWithDiagnosticData' -Value 1 -Type DWord -Force
+            Set-ItemProperty -LiteralPath $ccLm -Name 'DisableTailoredExperiencesWithDiagnosticData' -Value 1 -Type DWord -Force
+        }
+        DisableCommand = {
+            Set-ItemProperty -LiteralPath 'Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Privacy' -Name 'TailoredExperiencesWithDiagnosticDataEnabled' -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue
+            Remove-ItemProperty -LiteralPath 'Registry::HKEY_CURRENT_USER\Software\Policies\Microsoft\Windows\CloudContent' -Name 'DisableTailoredExperiencesWithDiagnosticData' -Force -ErrorAction SilentlyContinue
+            Remove-ItemProperty -LiteralPath 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\CloudContent' -Name 'DisableTailoredExperiencesWithDiagnosticData' -Force -ErrorAction SilentlyContinue
+        }
+        CheckCommand   = {
+            $v1 = (Get-ItemProperty -LiteralPath 'Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Privacy' -Name 'TailoredExperiencesWithDiagnosticDataEnabled' -ErrorAction SilentlyContinue).TailoredExperiencesWithDiagnosticDataEnabled
+            $v2 = (Get-ItemProperty -LiteralPath 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\CloudContent' -Name 'DisableTailoredExperiencesWithDiagnosticData' -ErrorAction SilentlyContinue).DisableTailoredExperiencesWithDiagnosticData
+            return ($v1 -eq 0 -and $v2 -eq 1)
+        }
+        RestartNeeded  = "Session"
+    },
+    [PSCustomObject]@{
+        Name           = "Ocultar Archivos y Carpetas Recientes en Acceso Rapido"
+        Category       = "Privacidad y Telemetria"
+        Description    = "Evita que el Explorador muestre automaticamente tu historial de archivos recientes y carpetas frecuentes en Acceso Rapido / Inicio."
+        Method         = "Command"
+        SnapshotCommand = {
+            $expPath = 'Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer'
+            Get-AegisRegistryValuesSnapshot -Values @(
+                @{Path=$expPath; Name='ShowRecent'},
+                @{Path=$expPath; Name='ShowFrequent'}
+            )
+        }
+        RestoreCommand = { param($snapshot) Restore-AegisRegistryValuesSnapshot -Values @($snapshot) }
+        EnableCommand  = {
+            $expPath = 'Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer'
+            if (-not (Test-Path -LiteralPath $expPath)) { New-Item -Path $expPath -Force | Out-Null }
+            Set-ItemProperty -LiteralPath $expPath -Name 'ShowRecent' -Value 0 -Type DWord -Force
+            Set-ItemProperty -LiteralPath $expPath -Name 'ShowFrequent' -Value 0 -Type DWord -Force
+        }
+        DisableCommand = {
+            $expPath = 'Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer'
+            if (Test-Path -LiteralPath $expPath) {
+                Set-ItemProperty -LiteralPath $expPath -Name 'ShowRecent' -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue
+                Set-ItemProperty -LiteralPath $expPath -Name 'ShowFrequent' -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue
+            }
+        }
+        CheckCommand   = {
+            $expPath = 'Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer'
+            $v1 = (Get-ItemProperty -LiteralPath $expPath -Name 'ShowRecent' -ErrorAction SilentlyContinue).ShowRecent
+            $v2 = (Get-ItemProperty -LiteralPath $expPath -Name 'ShowFrequent' -ErrorAction SilentlyContinue).ShowFrequent
+            return ($v1 -eq 0 -and $v2 -eq 0)
+        }
+        RestartNeeded  = "Explorer"
     },
 
     # --- Categoria: Comportamiento del Sistema y UI ---
@@ -1455,7 +2041,7 @@ $script:SystemTweaks = @(
                 
                 if ($warn -ne 'Yes') { 
                     Write-Warning "Operacion cancelada por el usuario (Proteccion de Portatil)."
-                    return 
+                    throw 'AEGIS_CANCELLED'
                 }
             }
 
@@ -1480,8 +2066,9 @@ $script:SystemTweaks = @(
     [PSCustomObject]@{
         Name           = "Restaurar Menu Contextual Completo (Anti 'Mostrar mas')"
         Category       = "Comportamiento del Sistema y UI"
-        Description    = "En Windows 11, recupera el menu de clic derecho clasico eliminando la opcion 'Mostrar mas opciones'. (Protegido: Solo se aplica si detecta Windows 11)."
+        Description    = "En Windows 11 (21H2 hasta 26H2), recupera el menu de clic derecho clasico eliminando la opcion 'Mostrar mas opciones'."
         Method         = "Command"
+        MinimumBuild   = 22000
         EnableCommand  = {
             # 1. Verificacion de Version: Windows 11 comienza en la Build 22000
             $currentBuild = [Environment]::OSVersion.Version.Build
@@ -1513,47 +2100,47 @@ $script:SystemTweaks = @(
     [PSCustomObject]@{
         Name           = "Anadir 'Bloquear en Firewall' al Menu Contextual"
         Category       = "Comportamiento del Sistema y UI"
-        Description    = "Anade una opcion para bloquear una aplicacion en el Firewall. NOTA: Las reglas creadas no se borran al desactivar."
+        Description    = "Anade una opcion para bloquear una aplicacion (entrada y salida) en el Firewall. NOTA: Las reglas creadas no se borran al desactivar."
         Method         = "Command"
         EnableCommand  = {
-	            	$keyPath = "Registry::HKEY_CLASSES_ROOT\exefile\shell\blockinfirewall";
-		            New-Item -Path $keyPath -Force | Out-Null;
-		            Set-ItemProperty -Path $keyPath -Name "(Default)" -Value "Bloquear en Firewall";
-		            Set-ItemProperty -Path $keyPath -Name "Icon" -Value "firewall.cpl";
-		            Set-ItemProperty -Path $keyPath -Name "HasLUAShield" -Value "";
-		            $commandPath = "$keyPath\command";
-		            New-Item -Path $commandPath -Force | Out-Null;
-	            	$helperPath = Join-Path $script:AegisScriptRoot 'Invoke-AegisFirewallAction.ps1';
-	            	if (-not (Test-Path -LiteralPath $helperPath)) { throw 'No se encontro el auxiliar seguro de Firewall.' };
-	            	$command = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$helperPath`" -Action Block -Program `"%1`"";
-		            Set-ItemProperty -Path $commandPath -Name "(Default)" -Value $command
-	            	}
+            $keyPath = "Registry::HKEY_CLASSES_ROOT\exefile\shell\blockinfirewall"
+            New-Item -Path $keyPath -Force | Out-Null
+            Set-ItemProperty -Path $keyPath -Name "(Default)" -Value "Bloquear en Firewall"
+            Set-ItemProperty -Path $keyPath -Name "Icon" -Value "firewall.cpl"
+            Set-ItemProperty -Path $keyPath -Name "HasLUAShield" -Value ""
+            $commandPath = "$keyPath\command"
+            New-Item -Path $commandPath -Force | Out-Null
+            $helperPath = Join-Path $script:AegisScriptRoot 'Invoke-AegisFirewallAction.ps1'
+            if (-not (Test-Path -LiteralPath $helperPath)) { throw 'No se encontro el auxiliar seguro de Firewall.' }
+            $command = "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$helperPath`" -Action Block -Program `"%1`""
+            Set-ItemProperty -Path $commandPath -Name "(Default)" -Value $command
+        }
         DisableCommand = {
-		            Remove-Item -Path "Registry::HKEY_CLASSES_ROOT\exefile\shell\blockinfirewall" -Recurse -Force -ErrorAction SilentlyContinue
-		            }
+            Remove-Item -Path "Registry::HKEY_CLASSES_ROOT\exefile\shell\blockinfirewall" -Recurse -Force -ErrorAction SilentlyContinue
+        }
         CheckCommand   = {
-	           	   Test-Path "Registry::HKEY_CLASSES_ROOT\exefile\shell\blockinfirewall"
-		           }
+            Test-Path "Registry::HKEY_CLASSES_ROOT\exefile\shell\blockinfirewall"
+        }
         RestartNeeded  = "Explorer"
     },
 	[PSCustomObject]@{
         Name           = "Anadir 'Desbloquear de Firewall' al Menu Contextual"
         Category       = "Comportamiento del Sistema y UI"
-        Description    = "Agrega una opcion al clic derecho para eliminar la regla de bloqueo creada anteriormente para una aplicacion, restaurando su acceso a Internet."
+        Description    = "Agrega una opcion al clic derecho para eliminar las reglas de bloqueo (entrada y salida) creadas anteriormente para una aplicacion, restaurando su acceso a Internet."
         Method         = "Command"
         EnableCommand  = {
-            $keyPath = "Registry::HKEY_CLASSES_ROOT\exefile\shell\removefromfirewall";
-            New-Item -Path $keyPath -Force | Out-Null;
-            Set-ItemProperty -Path $keyPath -Name "(Default)" -Value "Restaurar acceso a Internet (Desbloquear)";
-            Set-ItemProperty -Path $keyPath -Name "Icon" -Value "firewall.cpl";
-            Set-ItemProperty -Path $keyPath -Name "HasLUAShield" -Value "";
+            $keyPath = "Registry::HKEY_CLASSES_ROOT\exefile\shell\removefromfirewall"
+            New-Item -Path $keyPath -Force | Out-Null
+            Set-ItemProperty -Path $keyPath -Name "(Default)" -Value "Restaurar acceso a Internet (Desbloquear)"
+            Set-ItemProperty -Path $keyPath -Name "Icon" -Value "firewall.cpl"
+            Set-ItemProperty -Path $keyPath -Name "HasLUAShield" -Value ""
             
-            $commandPath = "$keyPath\command";
-            New-Item -Path $commandPath -Force | Out-Null;
+            $commandPath = "$keyPath\command"
+            New-Item -Path $commandPath -Force | Out-Null
             
-            $helperPath = Join-Path $script:AegisScriptRoot 'Invoke-AegisFirewallAction.ps1';
-            if (-not (Test-Path -LiteralPath $helperPath)) { throw 'No se encontro el auxiliar seguro de Firewall.' };
-            $command = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$helperPath`" -Action Unblock -Program `"%1`"";
+            $helperPath = Join-Path $script:AegisScriptRoot 'Invoke-AegisFirewallAction.ps1'
+            if (-not (Test-Path -LiteralPath $helperPath)) { throw 'No se encontro el auxiliar seguro de Firewall.' }
+            $command = "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$helperPath`" -Action Unblock -Program `"%1`""
             Set-ItemProperty -Path $commandPath -Name "(Default)" -Value $command
         }
         DisableCommand = {
@@ -1567,35 +2154,36 @@ $script:SystemTweaks = @(
 	[PSCustomObject]@{
         Name           = "Ocultar Icono 'Mas Informacion' de Spotlight"
         Category       = "Comportamiento del Sistema y UI"
-        Description    = "Elimina el icono superpuesto en el escritorio cuando se usa Windows Spotlight como fondo."
+        Description    = "Elimina el icono superpuesto 'Mas informacion sobre esta imagen' en el escritorio cuando se usa Windows Spotlight como fondo."
         Method         = "Registry"
-        RegistryPath   = "Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Feeds"
-        RegistryKey    = "ShellFeedsTaskbarViewMode"
-        EnabledValue   = 2
+        RegistryPath   = "Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel"
+        RegistryKey    = "{2cc5ca98-6485-489a-920e-b3e88a6ccce3}"
+        EnabledValue   = 1
         DefaultValue   = 0
-        RegistryType   = "DWord" 
+        RegistryType   = "DWord"
         RestartNeeded  = "Explorer"
     },
     [PSCustomObject]@{
         Name           = "Anadir 'Copiar Ruta' al Menu Contextual"
         Category       = "Comportamiento del Sistema y UI"
-        Description    = "Anade una opcion util al menu contextual para copiar la ruta completa de cualquier archivo o carpeta al portapapeles."
+        Description    = "Anade una opcion util al menu contextual para copiar la ruta completa de cualquier archivo o carpeta al portapapeles de forma segura."
         Method         = "Command"
         EnableCommand  = {
-			$keyPath = "Registry::HKEY_CLASSES_ROOT\AllFilesystemObjects\shell\CopyPath";
-			if (-not (Test-Path $keyPath)) {
-				New-Item -Path $keyPath -Force | Out-Null };
-				Set-ItemProperty -Path $keyPath -Name "(Default)" -Value "Copiar Ruta de Acceso";
-				Set-ItemProperty -Path $keyPath -Name "Icon" -Value "imageres.dll,-5302"; $commandPath = Join-Path -Path $keyPath -ChildPath "command";
-				if (-not (Test-Path $commandPath)) { New-Item -Path $commandPath -Force | Out-Null };
-				$command = 'cmd.exe /c echo "%1" | clip'; Set-ItemProperty -Path $commandPath -Name "(Default)" -Value $command
-				}
+            $keyPath = "Registry::HKEY_CLASSES_ROOT\AllFilesystemObjects\shell\CopyPath"
+            if (-not (Test-Path $keyPath)) { New-Item -Path $keyPath -Force | Out-Null }
+            Set-ItemProperty -Path $keyPath -Name "(Default)" -Value "Copiar Ruta de Acceso"
+            Set-ItemProperty -Path $keyPath -Name "Icon" -Value "imageres.dll,-5302"
+            $commandPath = Join-Path -Path $keyPath -ChildPath "command"
+            if (-not (Test-Path $commandPath)) { New-Item -Path $commandPath -Force | Out-Null }
+            $command = 'powershell.exe -NoProfile -WindowStyle Hidden -Command "Set-Clipboard -Value ([Environment]::GetCommandLineArgs()[-1]) #" "%1"'
+            Set-ItemProperty -Path $commandPath -Name "(Default)" -Value $command
+        }
         DisableCommand = {
-			$keyPath = "Registry::HKEY_CLASSES_ROOT\AllFilesystemObjects\shell\CopyPath";
-			if (Test-Path $keyPath)
-			{
-				Remove-Item -Path $keyPath -Recurse -Force -ErrorAction SilentlyContinue }
-			}
+            $keyPath = "Registry::HKEY_CLASSES_ROOT\AllFilesystemObjects\shell\CopyPath"
+            if (Test-Path $keyPath) {
+                Remove-Item -Path $keyPath -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
         CheckCommand   = { Test-Path "Registry::HKEY_CLASSES_ROOT\AllFilesystemObjects\shell\CopyPath\command" }
         RestartNeeded  = "Explorer"
     },
@@ -1605,12 +2193,18 @@ $script:SystemTweaks = @(
         Description    = "Oculta el Centro de Accion y deshabilita las notificaciones emergentes (toasts)."
         Method         = "Command"
         EnableCommand  = {
-            Set-ItemProperty -Path "Registry::HKEY_CURRENT_USER\Software\Policies\Microsoft\Windows\Explorer" -Name "DisableNotificationCenter" -Value 1 -Type DWord -Force
-            Set-ItemProperty -Path "Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\PushNotifications" -Name "ToastEnabled" -Value 0 -Type DWord -Force
+            $expPol = "Registry::HKEY_CURRENT_USER\Software\Policies\Microsoft\Windows\Explorer"
+            $pushPath = "Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\PushNotifications"
+            if (-not (Test-Path $expPol)) { New-Item -Path $expPol -Force | Out-Null }
+            if (-not (Test-Path $pushPath)) { New-Item -Path $pushPath -Force | Out-Null }
+            Set-ItemProperty -Path $expPol -Name "DisableNotificationCenter" -Value 1 -Type DWord -Force
+            Set-ItemProperty -Path $pushPath -Name "ToastEnabled" -Value 0 -Type DWord -Force
         }
         DisableCommand = {
-            Set-ItemProperty -Path "Registry::HKEY_CURRENT_USER\Software\Policies\Microsoft\Windows\Explorer" -Name "DisableNotificationCenter" -Value 0 -Type DWord -Force
-            Set-ItemProperty -Path "Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\PushNotifications" -Name "ToastEnabled" -Value 1 -Type DWord -Force
+            $expPol = "Registry::HKEY_CURRENT_USER\Software\Policies\Microsoft\Windows\Explorer"
+            $pushPath = "Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\PushNotifications"
+            if (Test-Path $expPol) { Set-ItemProperty -Path $expPol -Name "DisableNotificationCenter" -Value 0 -Type DWord -Force }
+            if (Test-Path $pushPath) { Set-ItemProperty -Path $pushPath -Name "ToastEnabled" -Value 1 -Type DWord -Force }
         }
         CheckCommand   = {
             $val1 = (Get-ItemProperty -Path "Registry::HKEY_CURRENT_USER\Software\Policies\Microsoft\Windows\Explorer" -Name "DisableNotificationCenter" -ErrorAction SilentlyContinue).DisableNotificationCenter
@@ -1692,8 +2286,9 @@ $script:SystemTweaks = @(
     [PSCustomObject]@{
         Name           = "Anadir 'Finalizar Tarea' al Menu Contextual de la Barra de Tareas"
         Category       = "Comportamiento del Sistema y UI"
-        Description    = "Agrega una opcion para forzar el cierre de programas al hacer clic derecho en su icono de la barra de tareas."
+        Description    = "Agrega una opcion para forzar el cierre de programas al hacer clic derecho en su icono de la barra de tareas (Windows 11 23H2 hasta 26H2)."
         Method         = "Registry"
+        MinimumBuild   = 22621
         RegistryPath   = "Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
         RegistryKey    = "TaskbarEndTask"
         EnabledValue   = 1
@@ -1704,35 +2299,53 @@ $script:SystemTweaks = @(
 	[PSCustomObject]@{
         Name           = "Deshabilitar Busqueda Web en Menu Inicio (Directiva GPO)"
         Category       = "Comportamiento del Sistema y UI"
-        Description    = "Elimina completamente los resultados web de Bing, Cortana y las sugerencias flotantes (Highlights) de la caja de búsqueda."
+        Description    = "Elimina completamente los resultados web de Bing y las sugerencias en linea de la caja de busqueda usando la ruta oficial Windows\Explorer (efectivo en Windows 10 y 11 hasta 26H2)."
         Method         = "Command"
+        SnapshotCommand = {
+            Get-AegisRegistryValuesSnapshot -Values @(
+                @{Path='Registry::HKEY_CURRENT_USER\Software\Policies\Microsoft\Windows\Explorer'; Name='DisableSearchBoxSuggestions'},
+                @{Path='Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\Explorer'; Name='DisableSearchBoxSuggestions'},
+                @{Path='Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\Windows Search'; Name='DisableWebSearch'},
+                @{Path='Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\Windows Search'; Name='ConnectedSearchUseWeb'},
+                @{Path='Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Search'; Name='BingSearchEnabled'}
+            )
+        }
+        RestoreCommand = { param($snapshot) Restore-AegisRegistryValuesSnapshot -Values @($snapshot) }
         EnableCommand  = {
+            # Ruta oficial donde Windows 10/11 22H2-26H2 lee DisableSearchBoxSuggestions
+            $expCu = "Registry::HKEY_CURRENT_USER\Software\Policies\Microsoft\Windows\Explorer"
+            $expLm = "Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\Explorer"
+            if (-not (Test-Path -LiteralPath $expCu)) { New-Item -Path $expCu -Force | Out-Null }
+            if (-not (Test-Path -LiteralPath $expLm)) { New-Item -Path $expLm -Force | Out-Null }
+            Set-ItemProperty -LiteralPath $expCu -Name "DisableSearchBoxSuggestions" -Value 1 -Type DWord -Force
+            Set-ItemProperty -LiteralPath $expLm -Name "DisableSearchBoxSuggestions" -Value 1 -Type DWord -Force
+
+            # Directivas complementarias de Windows Search
             $policyPath = "Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\Windows Search"
-            if (-not (Test-Path $policyPath)) { New-Item -Path $policyPath -Force | Out-Null }
-            
-            # Claves estándar
-            Set-ItemProperty -Path $policyPath -Name "DisableWebSearch" -Value 1 -Type DWord -Force
-            Set-ItemProperty -Path $policyPath -Name "ConnectedSearchUseWeb" -Value 0 -Type DWord -Force
-            
-            # Nueva clave crítica para eliminar popups de búsqueda
-            Set-ItemProperty -Path $policyPath -Name "DisableSearchBoxSuggestions" -Value 1 -Type DWord -Force
+            if (-not (Test-Path -LiteralPath $policyPath)) { New-Item -Path $policyPath -Force | Out-Null }
+            Set-ItemProperty -LiteralPath $policyPath -Name "DisableWebSearch" -Value 1 -Type DWord -Force
+            Set-ItemProperty -LiteralPath $policyPath -Name "ConnectedSearchUseWeb" -Value 0 -Type DWord -Force
             
             # Ajuste de usuario
-            Set-ItemProperty -Path "Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Search" -Name "BingSearchEnabled" -Value 0 -Type DWord -Force
+            $searchCu = "Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Search"
+            if (-not (Test-Path -LiteralPath $searchCu)) { New-Item -Path $searchCu -Force | Out-Null }
+            Set-ItemProperty -LiteralPath $searchCu -Name "BingSearchEnabled" -Value 0 -Type DWord -Force
         }
         DisableCommand = {
+            Remove-ItemProperty -LiteralPath "Registry::HKEY_CURRENT_USER\Software\Policies\Microsoft\Windows\Explorer" -Name "DisableSearchBoxSuggestions" -Force -ErrorAction SilentlyContinue
+            Remove-ItemProperty -LiteralPath "Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\Explorer" -Name "DisableSearchBoxSuggestions" -Force -ErrorAction SilentlyContinue
             $policyPath = "Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\Windows Search"
-            if (Test-Path $policyPath) {
-                Remove-ItemProperty -Path $policyPath -Name "DisableWebSearch" -Force -ErrorAction SilentlyContinue
-                Remove-ItemProperty -Path $policyPath -Name "ConnectedSearchUseWeb" -Force -ErrorAction SilentlyContinue
-                Remove-ItemProperty -Path $policyPath -Name "DisableSearchBoxSuggestions" -Force -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath $policyPath) {
+                Remove-ItemProperty -LiteralPath $policyPath -Name "DisableWebSearch" -Force -ErrorAction SilentlyContinue
+                Remove-ItemProperty -LiteralPath $policyPath -Name "ConnectedSearchUseWeb" -Force -ErrorAction SilentlyContinue
+                Remove-ItemProperty -LiteralPath $policyPath -Name "DisableSearchBoxSuggestions" -Force -ErrorAction SilentlyContinue
             }
-            Remove-ItemProperty -Path "Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Search" -Name "BingSearchEnabled" -Force -ErrorAction SilentlyContinue
+            Remove-ItemProperty -LiteralPath "Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Search" -Name "BingSearchEnabled" -Force -ErrorAction SilentlyContinue
         }
         CheckCommand   = {
-            $val1 = (Get-ItemProperty -Path "Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\Windows Search" -Name "DisableWebSearch" -ErrorAction SilentlyContinue).DisableWebSearch
-            $val2 = (Get-ItemProperty -Path "Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\Windows Search" -Name "DisableSearchBoxSuggestions" -ErrorAction SilentlyContinue).DisableSearchBoxSuggestions
-            return ($val1 -eq 1 -and $val2 -eq 1)
+            $valCu = (Get-ItemProperty -LiteralPath "Registry::HKEY_CURRENT_USER\Software\Policies\Microsoft\Windows\Explorer" -Name "DisableSearchBoxSuggestions" -ErrorAction SilentlyContinue).DisableSearchBoxSuggestions
+            $valLm = (Get-ItemProperty -LiteralPath "Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\Explorer" -Name "DisableSearchBoxSuggestions" -ErrorAction SilentlyContinue).DisableSearchBoxSuggestions
+            return ($valCu -eq 1 -or $valLm -eq 1)
         }
         RestartNeeded  = "Explorer"
     },
@@ -1763,12 +2376,13 @@ $script:SystemTweaks = @(
 	[PSCustomObject]@{
         Name           = "Forzar Cierre de Apps al Apagar (AutoEndTasks)"
         Category       = "Comportamiento del Sistema y UI"
-        Description    = "Evita que Windows te pregunte si quieres cerrar programas abiertos al apagar. Los cierra automaticamente para un apagado mas rapido."
+        Description    = "Evita que Windows te pregunte si quieres cerrar programas abiertos al apagar. ADVERTENCIA: Puede causar perdida de datos no guardados."
         Method         = "Registry"
+        RiskLevel      = "High"
         RegistryPath   = "Registry::HKEY_CURRENT_USER\Control Panel\Desktop"
         RegistryKey    = "AutoEndTasks"
-        EnabledValue   = 1
-        DefaultValue   = 0
+        EnabledValue   = "1"
+        DefaultValue   = "0"
         RegistryType   = "String"
         RestartNeeded  = "Session"
     },
@@ -1791,6 +2405,78 @@ $script:SystemTweaks = @(
         Method         = "Registry"
         RegistryPath   = "Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
         RegistryKey    = "DisallowShaking"
+        EnabledValue   = 1
+        DefaultValue   = 0
+        RegistryType   = "DWord"
+        RestartNeeded  = "None"
+    },
+    [PSCustomObject]@{
+        Name           = "Habilitar Rutas Largas de Windows (>260 Caracteres)"
+        Category       = "Comportamiento del Sistema y UI"
+        Description    = "Elimina el limite historico MAX_PATH de 260 caracteres en las APIs Win32. Muy util para respaldos profundos, Git, Node.js, Python y herramientas de desarrollo."
+        Method         = "Registry"
+        RegistryPath   = "Registry::HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\FileSystem"
+        RegistryKey    = "LongPathsEnabled"
+        EnabledValue   = 1
+        DefaultValue   = 0
+        RegistryType   = "DWord"
+        RestartNeeded  = "Reboot"
+    },
+    [PSCustomObject]@{
+        Name           = "Activar Historial del Portapapeles (Win + V)"
+        Category       = "Comportamiento del Sistema y UI"
+        Description    = "Habilita el historial multiple del portapapeles local (accesible con Win + V) sin activar la sincronizacion en la nube."
+        Method         = "Registry"
+        RegistryPath   = "Registry::HKEY_CURRENT_USER\Software\Microsoft\Clipboard"
+        RegistryKey    = "EnableClipboardHistory"
+        EnabledValue   = 1
+        DefaultValue   = 0
+        RegistryType   = "DWord"
+        RestartNeeded  = "None"
+    },
+    [PSCustomObject]@{
+        Name           = "Mostrar Archivos y Carpetas Ocultos en el Explorador"
+        Category       = "Comportamiento del Sistema y UI"
+        Description    = "Muestra archivos y carpetas con atributo Oculto (como AppData o ProgramData) directamente en el Explorador de archivos."
+        Method         = "Registry"
+        RegistryPath   = "Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
+        RegistryKey    = "Hidden"
+        EnabledValue   = 1
+        DefaultValue   = 2
+        RegistryType   = "DWord"
+        RestartNeeded  = "Explorer"
+    },
+    [PSCustomObject]@{
+        Name           = "Abrir Ventanas del Explorador en Proceso Independiente"
+        Category       = "Comportamiento del Sistema y UI"
+        Description    = "Aisla cada ventana de carpeta en un proceso propio. Si una carpeta o unidad de red se bloquea, no cuelga ni reinicia la barra de tareas ni el escritorio."
+        Method         = "Registry"
+        RegistryPath   = "Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
+        RegistryKey    = "SeparateProcess"
+        EnabledValue   = 1
+        DefaultValue   = 0
+        RegistryType   = "DWord"
+        RestartNeeded  = "Explorer"
+    },
+    [PSCustomObject]@{
+        Name           = "No Combinar Botones de la Barra de Tareas (Mostrar Etiquetas)"
+        Category       = "Comportamiento del Sistema y UI"
+        Description    = "Muestra cada ventana abierta con su etiqueta individual en la barra de tareas en lugar de agruparlas por aplicacion (Windows 10 y 11 23H2-26H2)."
+        Method         = "Registry"
+        RegistryPath   = "Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
+        RegistryKey    = "TaskbarGlomLevel"
+        EnabledValue   = 2
+        DefaultValue   = 0
+        RegistryType   = "DWord"
+        RestartNeeded  = "Explorer"
+    },
+    [PSCustomObject]@{
+        Name           = "Mostrar Segundos en el Reloj de la Barra de Tareas"
+        Category       = "Comportamiento del Sistema y UI"
+        Description    = "Muestra los segundos en el reloj del area de notificacion. Muy util para soporte tecnico y correlacion de eventos en logs."
+        Method         = "Registry"
+        RegistryPath   = "Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
+        RegistryKey    = "ShowSecondsInSystemClock"
         EnabledValue   = 1
         DefaultValue   = 0
         RegistryType   = "DWord"
@@ -1831,7 +2517,7 @@ $script:SystemTweaks = @(
                 "$env:LOCALAPPDATA\Microsoft\OneDrive\Update\OneDriveSetup.exe",
                 "$env:LOCALAPPDATA\Microsoft\OneDrive\OneDriveSetup.exe",
                 "$env:ProgramFiles\Microsoft OneDrive\OneDriveSetup.exe",
-                "$env:ProgramFiles (x86)\Microsoft OneDrive\OneDriveSetup.exe"
+                "${env:ProgramFiles(x86)}\Microsoft OneDrive\OneDriveSetup.exe"
             )
 
             foreach ($path in $possiblePaths) {

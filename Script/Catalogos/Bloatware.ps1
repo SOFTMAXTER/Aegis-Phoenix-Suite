@@ -1,62 +1,144 @@
-# --- CATALOGO DE BLOATWARE Y APPS PROTEGIDAS ---
+﻿# --- CATALOGO DE APLICACIONES (BLOATWARE VS SEGURAS) ---
+# Define las listas de apps para la herramienta de limpieza.
 
-# 1. LISTA BLANCA (Protegidas)
-# Previene que se eliminen componentes criticos del sistema.
-$script:ProtectedAppList = @(
-    "Microsoft.WindowsStore",
-    "Microsoft.WindowsCalculator",
-    "Microsoft.Windows.Photos",
-    "Microsoft.Windows.Camera",
-    "Microsoft.SecHealthUI",
-    "Microsoft.UI.Xaml",
-    "Microsoft.VCLibs",
-    "Microsoft.NET.Native",
-    "Microsoft.WebpImageExtension",
-    "Microsoft.HEIFImageExtension",
-    "Microsoft.VP9VideoExtensions",
-    "Microsoft.ScreenSketch",
-    "Microsoft.WindowsTerminal",
-    "Microsoft.Paint",
-    "Microsoft.WindowsNotepad"
-)
+$script:AppLists = @{
 
-# 2. LISTA DE RECOMENDADOS (Bloatware Seguro de Borrar)
-# Apps que generalmente no afectan la estabilidad si se eliminan.
-$script:RecommendedBloatwareList = @(
-    'Microsoft.Microsoft3DViewer',
-    'Microsoft.BingSearch',
-    'Microsoft.WindowsAlarms',
-    'Microsoft.549981C3F5F10',
-    'Microsoft.Windows.DevHome',
-    'MicrosoftCorporationII.MicrosoftFamily',
-    'Microsoft.WindowsFeedbackHub',
-    'Microsoft.Edge.GameAssist',
-    'Microsoft.GetHelp',
-    'Microsoft.Getstarted',
-    'microsoft.windowscommunicationsapps',
-    'Microsoft.WindowsMaps',
-    'Microsoft.MixedReality.Portal',
-    'Microsoft.BingNews',
-    'Microsoft.MicrosoftOfficeHub',
-    'Microsoft.Office.OneNote',
-    'Microsoft.MSPaint', # Nota: A veces util, pero seguro de borrar
-    'Microsoft.People',
-    'Microsoft.PowerAutomateDesktop',
-    'Microsoft.SkypeApp',
-    'Microsoft.MicrosoftSolitaireCollection',
-    'Microsoft.MicrosoftStickyNotes',
-    'MicrosoftTeams',
-    'MSTeams',
-    'Microsoft.Todos',
-    'Microsoft.Wallet',
-    'Microsoft.BingWeather',
-    'Microsoft.Xbox.TCUI',
-    'Microsoft.XboxApp',
-    'Microsoft.XboxGameOverlay',
-    'Microsoft.XboxGamingOverlay',
-    'Microsoft.XboxIdentityProvider',
-    'Microsoft.XboxSpeechToTextOverlay',
-    'Microsoft.GamingApp',
-    'Microsoft.ZuneMusic',
-    'Microsoft.ZuneVideo'
-)
+    # 1. LISTA BLANCA (VERDE): Apps, runtimes y codecs del sistema que NO se deben borrar
+    #    Borrar estos puede romper la calculadora, fotos, bloc de notas, winget o dependencias UI/C++.
+    Safe = @(
+        "Microsoft.WindowsStore"
+        "Microsoft.StorePurchaseApp"
+        "Microsoft.Services.Store.Engagement"
+        "Microsoft.WindowsCalculator"
+        "Microsoft.Windows.Photos"
+        "Microsoft.WindowsCamera"
+        "Microsoft.SecHealthUI"
+        "Microsoft.UI.Xaml"
+        "Microsoft.VCLibs"
+        "Microsoft.NET.Native"
+        "Microsoft.WindowsAppRuntime"
+        "Microsoft.DesktopAppInstaller"
+        "Microsoft.WebpImageExtension"
+        "Microsoft.HEIFImageExtension"
+        "Microsoft.VP9VideoExtensions"
+        "Microsoft.AV1VideoExtension"
+        "Microsoft.HEVCVideoExtension"
+        "Microsoft.MPEG2VideoExtension"
+        "Microsoft.RawImageExtension"
+        "Microsoft.WebMediaExtensions"
+        "Microsoft.ScreenSketch"
+        "Microsoft.WindowsTerminal"
+        "Microsoft.Paint"
+        "Microsoft.WindowsNotepad"
+    )
+
+
+    # 2. LISTA NEGRA (NARANJA): Bloatware recomendado para borrar
+    #    Publicidad, pruebas, apps preinstaladas y de terceros no esenciales.
+    Bloat = @(
+        "Microsoft.Advertising.Xaml"
+        "Microsoft.Microsoft3DViewer"
+        "Microsoft.3DBuilder"
+        "Microsoft.BingSearch"
+        "Microsoft.BingFinance"
+        "Microsoft.BingFoodAndDrink"
+        "Microsoft.BingHealthAndFitness"
+        "Microsoft.BingMaps"
+        "Microsoft.BingNews"
+        "Microsoft.BingSports"
+        "Microsoft.BingTranslator"
+        "Microsoft.BingTravel"
+        "Microsoft.BingWallpaper"
+        "Microsoft.BingWeather"
+        "Microsoft.WindowsAlarms"
+        "Microsoft.549981C3F5F10"
+        "Microsoft.CortanaApp"
+        "Microsoft.Copilot"
+        "Microsoft.Windows.DevHome"
+        "Microsoft.Windows.AIHub"
+        "Microsoft.OutlookForWindows"
+        "MicrosoftWindows.Client.WebExperience"
+        "Microsoft.WidgetsPlatformRuntime"
+        "MicrosoftWindows.CrossDevice"
+        "Microsoft.StartExperiencesApp"
+        "MicrosoftCorporationII.Windows365"
+        "Microsoft.PCManager"
+        "Microsoft.MicrosoftPCManager"
+        "Microsoft.DiagnosticDataViewer"
+        "Microsoft.GetHelp"
+        "Microsoft.Getstarted"
+        "Microsoft.HelpAndTips"
+        "Microsoft.Messaging"
+        "Microsoft.MicrosoftJournal"
+        "Microsoft.MicrosoftOfficeHub"
+        "Microsoft.MicrosoftPowerBIForWindows"
+        "Microsoft.MicrosoftSkydrive"
+        "Microsoft.MicrosoftSolitaireCollection"
+        "Microsoft.MicrosoftStickyNotes"
+        "Microsoft.MinecraftEducationEdition"
+        "Microsoft.MinecraftUWP"
+        "Microsoft.MixedReality.Portal"
+        "Microsoft.NetworkSpeedTest"
+        "Microsoft.News"
+        "Microsoft.Office.OneNote"
+        "Microsoft.Office.Sway"
+        "Microsoft.OneConnect"
+        "Microsoft.People"
+        "Microsoft.PowerAutomateDesktop"
+        "Microsoft.Print3D"
+        "Microsoft.Reader"
+        "Microsoft.SkypeApp"
+        "Microsoft.Todos"
+        "Microsoft.Wallet"
+        "Microsoft.Whiteboard"
+        "Microsoft.WindowsFeedbackHub"
+        "Microsoft.WindowsMaps"
+        "Microsoft.WindowsReadingList"
+        "Microsoft.WindowsSoundRecorder"
+        "MicrosoftCorporationII.MicrosoftFamily"
+        "MicrosoftCorporationII.QuickAssist"
+        "microsoft.windowscommunicationsapps"
+        "MicrosoftTeams"
+        "MSTeams"
+        "Microsoft.Xbox.TCUI"
+        "Microsoft.XboxApp"
+        "Microsoft.XboxGameOverlay"
+        "Microsoft.XboxGamingOverlay"
+        "Microsoft.XboxIdentityProvider"
+        "Microsoft.XboxLIVEGames"
+        "Microsoft.XboxSpeechToTextOverlay"
+        "Microsoft.GamingApp"
+        "Microsoft.GamingServices"
+        "Microsoft.ZuneMusic"
+        "Microsoft.ZuneVideo"
+        "Microsoft.YourPhone"
+        "Microsoft.Edge.GameAssist"
+        "Microsoft.MSPaint"
+        "Clipchamp.Clipchamp"
+        "7EE7776C.LinkedInforWindows"
+        "6A2B26F6.PlutoTV"
+        "AdobeSystemsIncorporated.AdobePhotoshopExpress"
+        "DolbyLaboratories.DolbyAccess"
+        "Flipboard"
+        "Amazon.com.Amazon"
+        "AmazonVideo.PrimeVideo"
+        "Disney"
+        "Disney.37853FC22B2CE"
+        "Duolingo-LearnLanguagesforFree"
+        "Facebook"
+        "FarmVille2CountryEscape"
+        "Instagram"
+        "Netflix"
+        "PandoraMediaInc.Pandora"
+        "Spotify"
+        "Twitter"
+        "TwitterUniversal"
+        "YouTube"
+        "Plex"
+        "TikTok"
+        "TuneInRadio"
+        "king.com.BubbleWitch3Saga"
+        "king.com.CandyCrushSaga"
+        "king.com.CandyCrushSodaSaga"
+    )
+}

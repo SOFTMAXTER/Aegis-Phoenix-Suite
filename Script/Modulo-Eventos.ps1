@@ -1,4 +1,4 @@
-# =================================================================
+﻿# =================================================================
 #  Modulo-Eventos
 #
 #  CONTENIDO   : Show-EventLogAnalyzerMenu
@@ -65,7 +65,15 @@ function Get-AegisEventIssueType {
     if (($provider -match 'kernel-power' -and $eventId -eq 41) -or
         ($provider -match 'eventlog' -and $eventId -eq 6008) -or
         ($provider -match 'bugcheck' -and $eventId -eq 1001)) { return 'System Freezes' }
-    if ($provider -match 'security-auditing' -and $eventId -in @(4625, 4771, 4776)) { return 'Security Failures' }
+    if ($provider -match 'security-auditing' -and $eventId -in @(4625, 4771, 4776)) {
+        if ($eventId -eq 4776) {
+            # El ID 4776 se registra tanto en exito como en fallo de autenticacion NTLM; solo clasificar fallos
+            $isAuditFailure = ($null -ne $Event.Keywords -and (([int64]$Event.Keywords -band [int64]0x10000000000000) -ne 0)) -or
+                (@($Event.KeywordsDisplayNames) -match 'Audit Failure|Error de auditor')
+            if (-not $isAuditFailure) { return $null }
+        }
+        return 'Security Failures'
+    }
 
     $message = ([string]$Event.Message).ToLowerInvariant()
     if ([string]::IsNullOrWhiteSpace($message)) { return $null }
@@ -88,45 +96,31 @@ function Show-EventLogAnalyzerMenu {
     [CmdletBinding()]
     param()
     Write-Log -LogLevel INFO -Message "EVENTLOG: Usuario entro al Analizador Inteligente de Registros de Eventos."
-    
-    $logChoice = ''
-    do {
+
+    $eventItems = @(
+        @{ Value='QUICK'; Label='Revisar eventos de las últimas 24 horas'; Hint='Busca errores recientes en los registros de Windows.' }
+        @{ Value='DEEP'; Label='Análisis personalizado'; Hint='Severidad, origen y fecha' }
+        @{ Value='HTML'; Label='Generar reporte HTML'; Hint='Guarda un informe de eventos para consultarlo en el navegador.' }
+        @{ Value='SOLVE'; Label='Buscar soluciones a errores comunes'; Hint='Consulta las soluciones disponibles para problemas registrados por Windows.' }
+        @{ Value='REALTIME'; Label='Monitor en tiempo real (experimental)'; Hint='Muestra los nuevos eventos de Windows a medida que se registran.' }
+    )
+    $lastIdx = 0
+
+    while ($true) {
         Clear-Host
-        Write-Host "=======================================================" -ForegroundColor Cyan
-        Write-Host "      Analizador Inteligente de Registros de Eventos    " -ForegroundColor Cyan
-        Write-Host "=======================================================" -ForegroundColor Cyan
+        Write-AegisMenuHeading -Title 'Analizar eventos de Windows' -Parent 'Diagnóstico e informes'
         Write-Host ""
-        Write-Host "   [1] Escaneo Rapido de Eventos Criticos (ultimas 24h)"
-        Write-Host "       (Detecta automaticamente patrones de problemas comunes)" -ForegroundColor Yellow
-        Write-Host ""
-        Write-Host "   [2] Analisis Profundo Personalizado" -ForegroundColor Green
-        Write-Host "       (Filtra eventos por severidad, origen, fecha y palabras clave)" -ForegroundColor Gray
-        Write-Host ""
-        Write-Host "   [3] Generar Reporte HTML Completo" -ForegroundColor Cyan
-        Write-Host "       (Reporte interactivo con busqueda, filtrado y secciones organizadas)" -ForegroundColor Gray
-        Write-Host ""
-        Write-Host "   [4] Buscar Soluciones para Errores Comunes"
-        Write-Host "       (Base de datos integrada de soluciones para errores frecuentes de Windows)" -ForegroundColor Yellow
-        Write-Host ""
-        Write-Host "   [5] Monitoreo en Tiempo Real (Experimental)"
-        Write-Host "       (Observa eventos mientras trabajas y alerta en problemas criticos)" -ForegroundColor Red
-        Write-Host ""
-        Write-Host "   [V] Volver al menu anterior" -ForegroundColor Red
-        Write-Host ""
-        $logChoice = Read-Host "Selecciona una opcion"
-        switch ($logChoice.ToUpper()) {
-            '1' { Invoke-QuickEventScan }
-            '2' { Invoke-AdvancedEventAnalysis }
-            '3' { Generate-ComprehensiveHtmlReport }
-            '4' { Search-EventSolutions }
-            '5' { Start-RealTimeMonitoring }
-            'V' { continue }
-            default { 
-                Write-Warning "Opcion no valida." 
-                Start-Sleep -Seconds 1
-            }
+
+        $logChoice = [string](Show-AegisConsoleMenu -Items $eventItems -Panel -AllowBack -BackValue 'BACK' -DefaultIndex $lastIdx)
+        switch ($logChoice) {
+            'QUICK'    { $lastIdx = 0; Invoke-QuickEventScan }
+            'DEEP'     { $lastIdx = 1; Invoke-AdvancedEventAnalysis }
+            'HTML'     { $lastIdx = 2; Generate-ComprehensiveHtmlReport }
+            'SOLVE'    { $lastIdx = 3; Search-EventSolutions }
+            'REALTIME' { $lastIdx = 4; Start-RealTimeMonitoring }
+            'BACK'     { return }
         }
-    } while ($logChoice.ToUpper() -ne 'V')
+    }
 }
 
 # --- FUNCIoN 1: Escaneo Rapido de Eventos Criticos ---
@@ -142,7 +136,7 @@ function Invoke-QuickEventScan {
     $eventFilters = @(
         @{LogName="System"; Level=@(1,2); Hours=24},
         @{LogName="Application"; Level=@(1,2); Hours=24},
-        @{LogName="Security"; ProviderName="Microsoft-Windows-Security-Auditing"; Id=@(4625,4771,4776)}
+        @{LogName="Security"; ProviderName="Microsoft-Windows-Security-Auditing"; Id=@(4625,4771,4776); Keywords=[int64]0x10000000000000}
     )
     
     foreach ($eventFilter in $eventFilters) {
@@ -159,10 +153,11 @@ function Invoke-QuickEventScan {
                 $filterHashtable.Add("ProviderName", $eventFilter.ProviderName)
             }
             if ($eventFilter.Id) { $filterHashtable.Add("Id", $eventFilter.Id) }
+            if ($eventFilter.Keywords) { $filterHashtable.Add("Keywords", $eventFilter.Keywords) }
             
-            $events = Get-WinEvent -FilterHashtable $filterHashtable -MaxEvents 500 -ErrorAction Stop
+            $events = @(Get-WinEvent -FilterHashtable $filterHashtable -MaxEvents 500 -ErrorAction Stop)
             
-            if ($events) {
+            if ($events.Count -gt 0) {
                 foreach ($event in $events) {
                     $eventMessage = [string]$event.Message
                     if ([string]::IsNullOrWhiteSpace($eventMessage)) { $eventMessage = '(Mensaje no disponible)' }
@@ -186,6 +181,9 @@ function Invoke-QuickEventScan {
             }
         }
         catch {
+            if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') {
+                continue
+            }
             Write-Warning "No se pudieron obtener eventos del log $($eventFilter.LogName): $($_.Exception.Message)"
         }
     }
@@ -247,8 +245,7 @@ function Invoke-QuickEventScan {
 
 function Invoke-AdvancedEventAnalysis {
     Clear-Host
-    Write-Host "`n[+] Analisis Profundo Personalizado de Registros de Eventos" -ForegroundColor Cyan
-    Write-Host "-------------------------------------------------------"
+    Write-AegisMenuHeading -Title 'Análisis personalizado de eventos' -Parent @('Diagnóstico e informes', 'Analizar eventos de Windows')
     
     # Parametros de analisis
     $params = @{
@@ -261,52 +258,48 @@ function Invoke-AdvancedEventAnalysis {
     }
     
     # Seleccionar log
-    Write-Host "`n[1/6] Selecciona el Log a analizar:"
-    Write-Host "   [1] System (eventos del sistema)"
-    Write-Host "   [2] Application (eventos de aplicaciones)"
-    Write-Host "   [3] Security (eventos de seguridad)"
-    Write-Host "   [4] Setup (eventos de instalacion)"
-    Write-Host "   [5] ForwardedEvents (eventos reenviados)"
-    $logChoice = Read-Host "Elige una opcion (por defecto: 1)"
-    $logChoice = if ([string]::IsNullOrWhiteSpace($logChoice)) { "1" } else { $logChoice }
-    
-    switch ($logChoice) {
-        "2" { $params.LogName = "Application" }
-        "3" { $params.LogName = "Security" }
-        "4" { $params.LogName = "Setup" }
-        "5" { $params.LogName = "ForwardedEvents" }
-        default { $params.LogName = "System" }
-    }
-    
+    Write-Host "`n[1/6] Selecciona el Log a analizar:" -ForegroundColor Yellow
+    $logChoice = [string](Show-AegisConsoleMenu -Items @(
+        @{ Value = 'System';          Label = 'System (eventos del sistema)'; Color = 'White' }
+        @{ Value = 'Application';     Label = 'Application (eventos de aplicaciones)'; Color = 'White' }
+        @{ Value = 'Security';        Label = 'Security (eventos de seguridad)'; Color = 'White' }
+        @{ Value = 'Setup';           Label = 'Setup (eventos de instalacion)'; Color = 'White' }
+        @{ Value = 'ForwardedEvents'; Label = 'ForwardedEvents (eventos reenviados)'; Color = 'White' }
+    ) -AllowBack -BackValue 'BACK')
+    if ($logChoice -eq 'BACK') { return }
+    $params.LogName = $logChoice
+
     # Seleccionar nivel de severidad
-    Write-Host "`n[2/6] Selecciona niveles de severidad:"
-    Write-Host "   [1] Solo Criticos (nivel 1)"
-    Write-Host "   [2] Criticos y Errores (niveles 1-2)"
-    Write-Host "   [3] Criticos, Errores y Advertencias (niveles 1-3)"
-    Write-Host "   [4] Todos los niveles"
-    $levelChoice = Read-Host "Elige una opcion (por defecto: 2)"
-    $levelChoice = if ([string]::IsNullOrWhiteSpace($levelChoice)) { "2" } else { $levelChoice }
-    
+    Write-Host "`n[2/6] Selecciona niveles de severidad:" -ForegroundColor Yellow
+    $levelChoice = [string](Show-AegisConsoleMenu -Items @(
+        @{ Value = '1'; Label = 'Solo Criticos (nivel 1)'; Color = 'Red' }
+        @{ Value = '2'; Label = 'Criticos y Errores (niveles 1-2)'; Color = 'Yellow' }
+        @{ Value = '3'; Label = 'Criticos, Errores y Advertencias (niveles 1-3)'; Color = 'White' }
+        @{ Value = '4'; Label = 'Todos los niveles'; Color = 'Gray' }
+    ) -AllowBack -BackValue 'BACK' -DefaultIndex 1)
+    if ($levelChoice -eq 'BACK') { return }
+
     switch ($levelChoice) {
         "1" { $params.Level = @(1) }
         "3" { $params.Level = @(1,2,3) }
         "4" { $params.Level = $null } # Todos los niveles
         default { $params.Level = @(1,2) }
     }
-    
+
     # Seleccionar periodo de tiempo
-    Write-Host "`n[3/6] Selecciona el periodo de tiempo:"
-    Write-Host "   [1] ultima hora"
-    Write-Host "   [2] ultimas 24 horas (por defecto)"
-    Write-Host "   [3] ultimos 7 dias"
-    Write-Host "   [4] Personalizado (en horas)"
-    $timeChoice = Read-Host "Elige una opcion (por defecto: 2)"
-    $timeChoice = if ([string]::IsNullOrWhiteSpace($timeChoice)) { "2" } else { $timeChoice }
-    
+    Write-Host "`n[3/6] Selecciona el periodo de tiempo:" -ForegroundColor Yellow
+    $timeChoice = [string](Show-AegisConsoleMenu -Items @(
+        @{ Value = '1'; Label = 'Ultima hora'; Color = 'White' }
+        @{ Value = '2'; Label = 'Ultimas 24 horas (por defecto)'; Color = 'Cyan' }
+        @{ Value = '3'; Label = 'Ultimos 7 dias'; Color = 'White' }
+        @{ Value = '4'; Label = 'Personalizado (en horas)'; Color = 'Yellow' }
+    ) -AllowBack -BackValue 'BACK' -DefaultIndex 1)
+    if ($timeChoice -eq 'BACK') { return }
+
     switch ($timeChoice) {
         "1" { $params.Hours = 1 }
         "3" { $params.Hours = 168 } # 7 dias
-        "4" { 
+        "4" {
             $customHours = Read-Host "Introduce el numero de horas para analizar"
             $params.Hours = if ($customHours -match '^\d+$' -and [int]$customHours -gt 0) { [int]$customHours } else { 24 }
         }
@@ -341,26 +334,44 @@ function Invoke-AdvancedEventAnalysis {
         StartTime = $startTime
     }
     
-    if ($params.Level) { $filterHashtable.Add("Level", $params.Level) }
+    if ($params.Level) {
+        if ($params.LogName -eq 'Security') {
+            # El registro Security utiliza eventos de auditoria (Level=0); mapear filtro de severidad a Audit Failure
+            Write-Host "   [INFO] El registro Security usa Auditorias (Level=0); filtrando por errores de auditoria (Audit Failure)." -ForegroundColor Cyan
+            $filterHashtable.Add("Keywords", [int64]0x10000000000000)
+        } else {
+            $filterHashtable.Add("Level", $params.Level)
+        }
+    }
     if ($params.ProviderName -ne "*") { $filterHashtable.Add("ProviderName", $params.ProviderName) }
     
     try {
         Write-Host "   - Obteniendo eventos del registro..." -ForegroundColor Gray
-        $events = Get-WinEvent -FilterHashtable $filterHashtable -MaxEvents $params.MaxEvents -ErrorAction Stop
-        
-        if ($keywordFilter) {
-            Write-Host "   - Aplicando filtro de texto: '$keywordFilter'..." -ForegroundColor Gray
-            $events = $events | Where-Object {
-                $message = [string]$_.Message
-                -not [string]::IsNullOrWhiteSpace($message) -and $message -like "*$keywordFilter*"
+        $events = @()
+        try {
+            $events = @(Get-WinEvent -FilterHashtable $filterHashtable -MaxEvents $params.MaxEvents -ErrorAction Stop)
+        } catch {
+            if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') {
+                $events = @()
+            } else {
+                throw
             }
         }
         
-        $events = $events | Sort-Object TimeCreated -Descending
+        if ($keywordFilter -and $events.Count -gt 0) {
+            Write-Host "   - Aplicando filtro de texto: '$keywordFilter'..." -ForegroundColor Gray
+            $events = @($events | Where-Object {
+                $message = [string]$_.Message
+                -not [string]::IsNullOrWhiteSpace($message) -and $message -like "*$keywordFilter*"
+            })
+        }
+        
+        $events = @($events | Sort-Object TimeCreated -Descending)
         $totalEventsFound = $events.Count
         
         if ($totalEventsFound -eq 0) {
             Write-Host "`n[INFO] No se encontraron eventos que coincidan con los criterios de busqueda." -ForegroundColor Green
+            Read-Host "`nPresiona Enter para continuar..."
         }
         else {
             Write-Host "`n[OK] Se encontraron $totalEventsFound eventos (limite configurado: $($params.MaxEvents))." -ForegroundColor Green
@@ -369,6 +380,7 @@ function Invoke-AdvancedEventAnalysis {
             $pageSize = 10
             $currentPage = 0
             $totalPages = [math]::Ceiling($totalEventsFound / $pageSize)
+            $selectedIndices = [System.Collections.Generic.HashSet[int]]::new()
             $selectedEvents = @()
             
             do {
@@ -392,37 +404,43 @@ function Invoke-AdvancedEventAnalysis {
                     $time = $event.TimeCreated.ToString("yyyy-MM-dd HH:mm:ss")
                     $source = $event.ProviderName
                     $id = $event.Id
-                    $message = ($event.Message -split "`r`n")[0]
+                    $message = if ([string]::IsNullOrWhiteSpace($event.Message)) { '(Mensaje no disponible)' } else { ([string]$event.Message -split "`r?`n")[0] }
                     
                     Write-Host "`n[$($i+1)] [$time] [$source] (ID: $id)" -ForegroundColor $severityColor
                     Write-Host "    $message" -ForegroundColor White
                 }
                 
-                if ($totalPages -gt 1) {
-                    Write-Host "`n[Navegacion] [S] Siguiente pagina  [A] Anterior pagina  [M] Marcar eventos  [T] Todas las paginas  [V] Volver" -ForegroundColor Cyan
-                } else {
-                    Write-Host "`n[Navegacion] [M] Marcar eventos  [V] Volver" -ForegroundColor Cyan
-                }
-                
-                $navChoice = Read-Host "Elige una opcion"
-                
+                $navItems = @(
+                    if ($totalPages -gt 1) {
+                        @{ Value='S'; Label='Página siguiente'; Disabled=($currentPage -ge $totalPages - 1) }
+                        @{ Value='A'; Label='Página anterior'; Disabled=($currentPage -le 0) }
+                    }
+                    @{ Value='M'; Label='Marcar eventos' }
+                    if ($totalPages -gt 1) { @{ Value='T'; Label='Mostrar todas las páginas' } }
+                )
+                $navChoice = [string](Show-AegisConsoleMenu -Items $navItems -AllowBack -BackValue 'V')
+
                 switch ($navChoice.ToUpper()) {
                     "S" { if ($currentPage -lt $totalPages - 1) { $currentPage++ } }
                     "A" { if ($currentPage -gt 0) { $currentPage-- } }
-                    "T" { $pageSize = $totalEventsFound; $totalPages = 1 } # Mostrar todos
+                    "T" { $currentPage = 0; $pageSize = $totalEventsFound; $totalPages = 1 } # Mostrar todos desde el inicio
                     "M" {
                         $selection = Read-Host "Introduce los numeros de los eventos a marcar (separados por comas, ej: 1,3,5)"
                         $indices = $selection -split ',' | ForEach-Object { $_.Trim() }
-                        
+                        $addedCount = 0
                         foreach ($index in $indices) {
                             if ($index -match '^\d+$' -and [int]$index -ge 1 -and [int]$index -le $totalEventsFound) {
                                 $actualIndex = [int]$index - 1
-                                $selectedEvents += $events[$actualIndex]
+                                if ($selectedIndices.Add($actualIndex)) {
+                                    $selectedEvents += $events[$actualIndex]
+                                    $addedCount++
+                                }
                             }
                         }
                         
                         if ($selectedEvents.Count -gt 0) {
-                            Write-Host "`nSe han marcado $($selectedEvents.Count) eventos para exportacion." -ForegroundColor Green
+                            Write-Host "`nSe agregaron $addedCount evento(s). Total marcados para exportacion: $($selectedEvents.Count)." -ForegroundColor Green
+                            Start-Sleep -Seconds 1
                         }
                     }
                     "V" { break }
@@ -470,6 +488,9 @@ function Generate-ComprehensiveHtmlReport {
         try {
             return @(Get-WinEvent -FilterHashtable $Filter -MaxEvents 50 -ErrorAction Stop)
         } catch {
+            if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') {
+                return @()
+            }
             Write-Warning "No se pudo leer '$($Filter.LogName)': $($_.Exception.Message)"
             return @()
         }
@@ -478,7 +499,7 @@ function Generate-ComprehensiveHtmlReport {
         SystemCritical = @(& $getReportEvents @{LogName='System'; Level=1; StartTime=$startTime})
         SystemErrors = @(& $getReportEvents @{LogName='System'; Level=2; StartTime=$startTime})
         ApplicationErrors = @(& $getReportEvents @{LogName='Application'; Level=2; StartTime=$startTime})
-        SecurityFailures = @(& $getReportEvents @{LogName='Security'; ProviderName='Microsoft-Windows-Security-Auditing'; Id=@(4625,4771,4776); StartTime=$startTime})
+        SecurityFailures = @(& $getReportEvents @{LogName='Security'; ProviderName='Microsoft-Windows-Security-Auditing'; Id=@(4625,4771,4776); Keywords=[int64]0x10000000000000; StartTime=$startTime})
     }
     
     # Calcular estadisticas
@@ -648,7 +669,7 @@ function Generate-ComprehensiveHtmlReport {
             transition: all 0.2s ease-out;
         }
         .navbar a:hover {
-            background-color: var(--primary-color);
+            background-color: #1f6391;
             color: #ffffff;
         }
         /* --- FIN: CSS de Barra de Navegacion --- */
@@ -657,7 +678,8 @@ function Generate-ComprehensiveHtmlReport {
     <script>
         function toggleCategory(categoryId) {
             const content = document.getElementById(categoryId);
-            const isHidden = content.style.display === 'none' || content.style.display === '';
+            if (!content) return;
+            const isHidden = window.getComputedStyle(content).display === 'none';
             content.style.display = isHidden ? 'block' : 'none';
         }
         
@@ -670,15 +692,10 @@ function Generate-ComprehensiveHtmlReport {
                 event.style.display = text.includes(filter) ? '' : 'none';
             });
         }
-        
-        function copyToClipboard(text) {
-            navigator.clipboard.writeText(text)
-                .then(() => alert('Copiado al portapapeles'))
-                .catch(err => console.error('Error al copiar: ', err));
-        }
     </script>
 "@
     
+    $safeHost = [System.Net.WebUtility]::HtmlEncode([string]$env:COMPUTERNAME)
     $htmlContent = @"
 <!DOCTYPE html>
 <html lang="es">
@@ -698,7 +715,7 @@ function Generate-ComprehensiveHtmlReport {
     </div>
     <div class="header">
         <h1>Reporte Completo de Registros de Eventos</h1>
-        <p class="timestamp">Generado el: $(Get-Date -Format "yyyy-MM-dd HH:mm:ss") para el equipo: $($env:COMPUTERNAME)</p>
+        <p class="timestamp">Generado el: $(Get-Date -Format "yyyy-MM-dd HH:mm:ss") para el equipo: $safeHost</p>
     </div>
     
     <div class="summary section" id="summary">
@@ -797,12 +814,12 @@ function Generate-ComprehensiveHtmlReport {
     
     # Guardar el reporte
     try {
-        Set-Content -Path $reportPath -Value $htmlContent -Encoding UTF8 -Force
+        Set-Content -LiteralPath $reportPath -Value $htmlContent -Encoding UTF8 -Force
         Write-Host "`n[OK] Reporte HTML generado correctamente en: '$reportPath'" -ForegroundColor Green
         
         $openChoice = Read-Host "`nDeseas abrir el reporte ahora? (S/N)"
         if ($openChoice.ToUpper() -eq 'S') {
-            Start-Process $reportPath
+            Start-Process -FilePath $reportPath
         }
     }
     catch {
@@ -817,8 +834,7 @@ function Generate-ComprehensiveHtmlReport {
 
 function Search-EventSolutions {
     Clear-Host
-    Write-Host "`n[+] Buscar Soluciones para Errores Comunes de Windows" -ForegroundColor Cyan
-    Write-Host "-------------------------------------------------------"
+    Write-AegisMenuHeading -Title 'Soluciones para errores de Windows' -Parent @('Diagnóstico e informes', 'Analizar eventos de Windows')
     
     $solutionsDb = $script:EventSolutionsCatalog
     if (-not $solutionsDb) {
@@ -832,7 +848,9 @@ function Search-EventSolutions {
     try {
         $recentEvents = @(Get-WinEvent -FilterHashtable @{LogName='System'; Level=@(1,2); StartTime=(Get-Date).AddDays(-7)} -MaxEvents 100 -ErrorAction Stop)
     } catch {
-        Write-Warning "No se pudieron leer los eventos recientes: $($_.Exception.Message)"
+        if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') {
+            Write-Warning "No se pudieron leer los eventos recientes: $($_.Exception.Message)"
+        }
         $recentEvents = @()
     }
     
@@ -874,10 +892,10 @@ function Search-EventSolutions {
             Write-Host "Fecha: $($event.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss'))"
             Write-Host "Origen: $($event.ProviderName) | ID: $($event.Id)"
             Write-Host "Mensaje: " -NoNewline
-            $firstLine = ($event.Message -split "`r`n")[0]
+            $firstLine = if ([string]::IsNullOrWhiteSpace($event.Message)) { '(Mensaje no disponible)' } else { ([string]$event.Message -split "`r?`n")[0] }
             Write-Host "$firstLine" -ForegroundColor White
             
-            Write-Host "`n[+] $([char]0x1b)[1m$($solution.Title)$([char]0x1b)[0m" -ForegroundColor Yellow
+            Write-Host "`n[+] $($solution.Title)" -ForegroundColor Yellow
             Write-Host "Sintomas: $($solution.Symptoms)" -ForegroundColor Gray
             
             Write-Host "`nSoluciones:" -ForegroundColor Cyan
@@ -919,12 +937,13 @@ Sistema: $($env:COMPUTERNAME)
             foreach ($match in $matchesFound) {
                 $event = $match.Event
                 $solution = $match.Solution
+                $exportFirstLine = if ([string]::IsNullOrWhiteSpace($event.Message)) { '(Mensaje no disponible)' } else { ([string]$event.Message -split "`r?`n")[0] }
                 
                 $exportContent += @"
 ===== [Error #$index] =====
 Fecha: $($event.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss'))
 Origen: $($event.ProviderName) | ID: $($event.Id)
-Mensaje: $($event.Message -split "`r`n")[0]
+Mensaje: $exportFirstLine
 
 + $($solution.Title)
 Sintomas: $($solution.Symptoms)
@@ -952,7 +971,7 @@ Reporte generado por Aegis Phoenix Suite v$($script:Version)
 by SOFTMAXTER
 "@
             
-            Set-Content -Path $solutionPath -Value $exportContent -Encoding UTF8
+            Set-Content -LiteralPath $solutionPath -Value $exportContent -Encoding UTF8
             Write-Host "`n[OK] Soluciones exportadas a: '$solutionPath'" -ForegroundColor Green
         }
     }
@@ -971,8 +990,7 @@ by SOFTMAXTER
 
 function Start-RealTimeMonitoring {
     Clear-Host
-    Write-Host "`n[+] Monitoreo en Tiempo Real de Eventos del Sistema" -ForegroundColor Cyan
-    Write-Host "-------------------------------------------------------"
+    Write-AegisMenuHeading -Title 'Monitoreo en tiempo real' -Parent @('Diagnóstico e informes', 'Analizar eventos de Windows')
     Write-Host "   Este modo experimental muestra eventos a medida que ocurren."
     Write-Host "   Presiona Q o Ctrl+C para detener el monitoreo en cualquier momento."
     Write-Warning "Este modo puede generar mucho texto en la consola."
@@ -985,49 +1003,52 @@ function Start-RealTimeMonitoring {
     }
     
     # Configurar filtros para el monitoreo
-    Write-Host "`n[1/4] Selecciona el tipo de eventos a monitorear:"
-    Write-Host "   [1] Solo Criticos y Errores (recomendado)"
-    Write-Host "   [2] Criticos, Errores y Advertencias"
-    Write-Host "   [3] Todos los niveles"
-    $levelChoice = Read-Host "Elige una opcion (por defecto: 1)"
-    $levelChoice = if ([string]::IsNullOrWhiteSpace($levelChoice)) { "1" } else { $levelChoice }
-    
+    Write-Host "`n[1/4] Selecciona el tipo de eventos a monitorear:" -ForegroundColor Yellow
+    $levelChoice = [string](Show-AegisConsoleMenu -Items @(
+        @{ Value = '1'; Label = 'Solo Criticos y Errores (recomendado)'; Color = 'Yellow' }
+        @{ Value = '2'; Label = 'Criticos, Errores y Advertencias'; Color = 'White' }
+        @{ Value = '3'; Label = 'Todos los niveles'; Color = 'Gray' }
+    ) -AllowBack -BackValue 'BACK')
+    if ($levelChoice -eq 'BACK') { return }
+
     $levelFilter = @(1, 2)  # Por defecto: criticos y errores
     switch ($levelChoice) {
         "2" { $levelFilter = @(1, 2, 3) }
         "3" { $levelFilter = $null }  # Todos los niveles
     }
-    
+
     # Seleccionar logs a monitorear
-    Write-Host "`n[2/4] Selecciona que registros monitorear:"
-    Write-Host "   [1] System (recomendado)"
-    Write-Host "   [2] System y Application"
-    Write-Host "   [3] System, Application y Security"
-    $logChoice = Read-Host "Elige una opcion (por defecto: 1)"
-    $logChoice = if ([string]::IsNullOrWhiteSpace($logChoice)) { "1" } else { $logChoice }
-    
+    Write-Host "`n[2/4] Selecciona que registros monitorear:" -ForegroundColor Yellow
+    $logChoice = [string](Show-AegisConsoleMenu -Items @(
+        @{ Value = '1'; Label = 'System (recomendado)'; Color = 'Cyan' }
+        @{ Value = '2'; Label = 'System y Application'; Color = 'White' }
+        @{ Value = '3'; Label = 'System, Application y Security'; Color = 'White' }
+    ) -AllowBack -BackValue 'BACK')
+    if ($logChoice -eq 'BACK') { return }
+
     $logNames = @("System")
     switch ($logChoice) {
         "2" { $logNames += "Application" }
         "3" { $logNames += "Application", "Security" }
     }
-    
+
     # Duracion del monitoreo
-    Write-Host "`n[3/4] Duracion del monitoreo (en minutos):"
-    Write-Host "   [1] 5 minutos (recomendado para pruebas)"
-    Write-Host "   [2] 15 minutos"
-    Write-Host "   [3] 30 minutos"
-    Write-Host "   [4] 60 minutos"
-    Write-Host "   [M] Manual (introduce minutos)"
-    $durationChoice = Read-Host "Elige una opcion (por defecto: 1)"
-    $durationChoice = if ([string]::IsNullOrWhiteSpace($durationChoice)) { "1" } else { $durationChoice }
-    
+    Write-Host "`n[3/4] Duracion del monitoreo (en minutos):" -ForegroundColor Yellow
+    $durationChoice = [string](Show-AegisConsoleMenu -Items @(
+        @{ Value = '1'; Label = '5 minutos (recomendado para pruebas)'; Color = 'Cyan' }
+        @{ Value = '2'; Label = '15 minutos'; Color = 'White' }
+        @{ Value = '3'; Label = '30 minutos'; Color = 'White' }
+        @{ Value = '4'; Label = '60 minutos'; Color = 'White' }
+        @{ Value = 'M'; Label = 'Manual (introduce minutos)'; Color = 'Yellow' }
+    ) -AllowBack -BackValue 'BACK')
+    if ($durationChoice -eq 'BACK') { return }
+
     $durationMinutes = 5  # Por defecto
     switch ($durationChoice) {
         "2" { $durationMinutes = 15 }
         "3" { $durationMinutes = 30 }
         "4" { $durationMinutes = 60 }
-        "M" { 
+        "M" {
             $customDuration = Read-Host "Introduce la duracion en minutos"
             $durationMinutes = if ($customDuration -match '^\d+$' -and [int]$customDuration -gt 0) { [int]$customDuration } else { 5 }
         }
@@ -1056,9 +1077,7 @@ function Start-RealTimeMonitoring {
     
     # Preparar para el monitoreo
     Clear-Host
-    Write-Host "=======================================================" -ForegroundColor Cyan
-    Write-Host "      MONITOREO EN TIEMPO REAL - $durationMinutes minutos      " -ForegroundColor Cyan
-    Write-Host "=======================================================" -ForegroundColor Cyan
+    Write-AegisMenuHeading -Title "Monitoreo en tiempo real · $durationMinutes min" -Parent @('Diagnóstico e informes', 'Analizar eventos de Windows')
     Write-Host "Iniciado: $(Get-Date -Format 'HH:mm:ss')"
     Write-Host "Finalizara: $($endTime.ToString('HH:mm:ss'))"
     Write-Host "Registros: $($logNames -join ', ')"
@@ -1105,6 +1124,7 @@ function Start-RealTimeMonitoring {
         }
     }
     
+    $startTime = Get-Date
     try {
         # Sondeo incremental por canal: evita callbacks en otro runspace y
         # consultas EventLogWatcher incompatibles con varios registros.
@@ -1124,32 +1144,55 @@ function Start-RealTimeMonitoring {
                 $lastRecord = [int64]$lastRecordByLog[$logName]
                 $levelClause = ''
                 if ($levelFilter) {
-                    $levelClause = ' and (' + (($levelFilter | ForEach-Object { "Level=$_" }) -join ' or ') + ')'
+                    if ($logName -eq 'Security') {
+                        # Security usa Level=0 y palabras clave de auditoria; filtrar por Audit Failure (0x10000000000000)
+                        $levelClause = ' and (band(Keywords,4503599627370496))'
+                    } else {
+                        $levelClause = ' and (' + (($levelFilter | ForEach-Object { "Level=$_" }) -join ' or ') + ')'
+                    }
                 }
                 $filterXPath = "*[System[(EventRecordID > $lastRecord)$levelClause]]"
 
                 try {
-                    # Sin coincidencias es un estado normal de sondeo, no un
-                    # error del canal. El limite evita cargar una acumulacion
-                    # ilimitada al reanudar un marcador antiguo.
-                    foreach ($event in @(Get-WinEvent -LogName $logName -FilterXPath $filterXPath -Oldest -MaxEvents 5000 -ErrorAction SilentlyContinue)) {
-                        $eventCount++
-                        if ($event.Level -eq 1) { $criticalCount++ }
-                        elseif ($event.Level -eq 2) { $errorCount++ }
-
-                        $level = switch ($event.Level) {
-                            1 { "CRITICO" }
-                            2 { "ERROR" }
-                            3 { "ADVERTENCIA" }
-                            4 { "INFORMACION" }
-                            default { "OTRO" }
+                    # Usar ErrorAction Stop para distinguir NoMatchingEventsFound (normal) de errores reales de lectura.
+                    $polledEvents = @()
+                    try {
+                        $polledEvents = @(Get-WinEvent -LogName $logName -FilterXPath $filterXPath -Oldest -MaxEvents 5000 -ErrorAction Stop)
+                    } catch {
+                        if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') {
+                            $polledEvents = @()
+                        } else {
+                            throw
                         }
-                        $levelColor = switch ($event.Level) {
-                            1 { "Red" }
-                            2 { "Red" }
-                            3 { "Yellow" }
-                            4 { "Gray" }
-                            default { "White" }
+                    }
+
+                    foreach ($event in $polledEvents) {
+                        $eventCount++
+                        $isSecurityFailure = ($logName -eq 'Security' -and $event.Level -eq 0 -and $null -ne $event.Keywords -and (([int64]$event.Keywords -band [int64]0x10000000000000) -ne 0))
+                        if ($event.Level -eq 1) { $criticalCount++ }
+                        elseif ($event.Level -eq 2 -or $isSecurityFailure) { $errorCount++ }
+
+                        $level = if ($isSecurityFailure) {
+                            "AUDIT FAILURE"
+                        } else {
+                            switch ($event.Level) {
+                                1 { "CRITICO" }
+                                2 { "ERROR" }
+                                3 { "ADVERTENCIA" }
+                                4 { "INFORMACION" }
+                                default { "OTRO" }
+                            }
+                        }
+                        $levelColor = if ($isSecurityFailure) {
+                            "Magenta"
+                        } else {
+                            switch ($event.Level) {
+                                1 { "Red" }
+                                2 { "Red" }
+                                3 { "Yellow" }
+                                4 { "Gray" }
+                                default { "White" }
+                            }
                         }
                         $message = [string]$event.Message
                         if ([string]::IsNullOrWhiteSpace($message)) { $message = "(Mensaje no disponible)" }
@@ -1181,7 +1224,6 @@ function Start-RealTimeMonitoring {
                 $remainingMinutes = $durationMinutes - $elapsedMinutes
                 
                 if ($remainingMinutes -gt 0) {
-                    $progress = ($elapsedMinutes / $durationMinutes) * 100
                     Write-Host "   [PROGRESO] Tiempo transcurrido: $elapsedMinutes/$durationMinutes minutos - Eventos detectados: $eventCount (Criticos: $criticalCount, Errores: $errorCount)" -ForegroundColor Cyan
                 }
             }
@@ -1219,15 +1261,17 @@ function Start-RealTimeMonitoring {
             Write-Warning "No fue posible guardar los marcadores: $($_.Exception.Message)"
         }
 
+        $actualEndTime = Get-Date
+        $actualSpan = $actualEndTime - $startTime
+        $actualDurationText = "$($actualSpan.ToString('hh\:mm\:ss')) (configurado: $durationMinutes min)"
+
         # Mostrar resumen final
         Clear-Host
-        Write-Host "=======================================================" -ForegroundColor Cyan
-        Write-Host "         RESUMEN DEL MONITOREO EN TIEMPO REAL          " -ForegroundColor Cyan
-        Write-Host "=======================================================" -ForegroundColor Cyan
-        Write-Host "Duracion total: $durationMinutes minutos"
+        Write-AegisMenuHeading -Title 'Resumen del monitoreo' -Parent @('Diagnóstico e informes', 'Analizar eventos de Windows')
+        Write-Host "Duracion real: $actualDurationText"
         Write-Host "Eventos detectados: $eventCount"
         Write-Host "   - CRiTICOS: $criticalCount" -ForegroundColor Red
-        Write-Host "   - ERRORES: $errorCount" -ForegroundColor Red
+        Write-Host "   - ERRORES / FALLOS SEGURIDAD: $errorCount" -ForegroundColor Red
         Write-Host "   - Otros niveles: $($eventCount - $criticalCount - $errorCount)" -ForegroundColor Gray
         Write-Host ""
         
@@ -1236,7 +1280,7 @@ function Start-RealTimeMonitoring {
             if ($exportChoice.ToUpper() -eq 'S') {
                 $parentDir = Split-Path -Parent $PSScriptRoot
                 $logDir = Join-Path -Path $parentDir -ChildPath "Logs"
-                if (-not (Test-Path $logDir)) {
+                if (-not (Test-Path -LiteralPath $logDir)) {
                     New-Item -Path $logDir -ItemType Directory | Out-Null
                 }
                 
@@ -1246,14 +1290,14 @@ function Start-RealTimeMonitoring {
                 $logContent = @"
 === MONITOREO EN TIEMPO REAL DE EVENTOS ===
 Inicio: $($startTime.ToString('yyyy-MM-dd HH:mm:ss'))
-Fin: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
-Duracion: $durationMinutes minutos
+Fin: $($actualEndTime.ToString('yyyy-MM-dd HH:mm:ss'))
+Duracion real: $actualDurationText
 Registros monitoreados: $($logNames -join ', ')
 Niveles monitoreados: $(if ($levelFilter) { $levelFilter -join ', ' } else { 'Todos' })
 ------------------------------------------------
 Total de eventos detectados: $eventCount
    - CRiTICOS: $criticalCount
-   - ERRORES: $errorCount
+   - ERRORES / FALLOS SEGURIDAD: $errorCount
    - Otros niveles: $($eventCount - $criticalCount - $errorCount)
 
 EVENTOS CAPTURADOS
@@ -1261,7 +1305,7 @@ EVENTOS CAPTURADOS
 $($monitorEvents | Format-List Time,Level,Log,Source,Id,RecordId,Message | Out-String -Width 240)
 "@
                 
-                Set-Content -Path $logPath -Value $logContent -Encoding UTF8
+                Set-Content -LiteralPath $logPath -Value $logContent -Encoding UTF8
                 Write-Host "`n[OK] Resumen exportado a: '$logPath'" -ForegroundColor Green
             }
         }
@@ -1385,7 +1429,7 @@ function Export-DetailedEventReport {
             transition: all 0.2s ease-out;
         }
         .navbar a:hover {
-            background-color: var(--primary-color);
+            background-color: #1f6391;
             color: #ffffff;
         }
         /* --- FIN: CSS de Barra de Navegacion --- */
@@ -1405,13 +1449,15 @@ function Export-DetailedEventReport {
         
         function toggleSection(sectionId) {
             const section = document.getElementById(sectionId);
-            const isHidden = section.style.display === 'none' || section.style.display === '';
+            if (!section) return;
+            const isHidden = window.getComputedStyle(section).display === 'none';
             section.style.display = isHidden ? 'block' : 'none';
         }
     </script>
 "@
     
     # Generar contenido HTML
+    $safeHostDetailed = [System.Net.WebUtility]::HtmlEncode([string]$env:COMPUTERNAME)
     $htmlContent = @"
 <!DOCTYPE html>
 <html lang="es">
@@ -1429,7 +1475,7 @@ function Export-DetailedEventReport {
     </div>
     <div class="header">
         <h1>Reporte Detallado de Eventos del Sistema</h1>
-        <p class="timestamp">Generado el: $(Get-Date -Format "yyyy-MM-dd HH:mm:ss") para el equipo: $($env:COMPUTERNAME)</p>
+        <p class="timestamp">Generado el: $(Get-Date -Format "yyyy-MM-dd HH:mm:ss") para el equipo: $safeHostDetailed</p>
     </div>
     
     <div class="summary" id="summary">
@@ -1514,16 +1560,17 @@ function Export-DetailedEventReport {
 "@
     
     foreach ($issueGroup in $issuesByType) {
+        $safeRecGroupName = [System.Net.WebUtility]::HtmlEncode([string]$issueGroup.Name)
         $htmlContent += @"
-        <h3>$($issueGroup.Name)</h3>
+        <h3>$safeRecGroupName</h3>
         <ul>
 "@
         switch ($issueGroup.Name) {
             "Disk Errors" { 
                 $htmlContent += @"
-            <li>Ejecuta <strong>chkdsk C: /f</strong> y reinicia el equipo</li>
-            <li>Verifica la salud del disco con CrystalDiskInfo o similar</li>
-            <li>Revisa los cables de conexion del disco (SATA/Power)</li>
+            <li>Respalda datos importantes antes de reparar y ejecuta <strong>chkdsk C: /scan</strong></li>
+            <li>Verifica la salud del disco con CrystalDiskInfo o contadores S.M.A.R.T.</li>
+            <li>Revisa los cables de conexion del disco (SATA/Power) o la ranura M.2</li>
 "@
             }
             "Driver Issues" { 
@@ -1568,9 +1615,18 @@ function Export-DetailedEventReport {
             <li>Revisa si hay conflictos de hardware en el Administrador de dispositivos</li>
 "@
             }
-            default { 
+            "Security Failures" {
                 $htmlContent += @"
-            <li>Busca en linea el ID del evento especifico ($($issueGroup.Group[0].Id)) combinado con el origen ($($issueGroup.Group[0].Source))</li>
+            <li>Revisa las cuentas objetivo, direccion IP de origen y tipo de inicio de sesion en el Visor de Eventos (Security)</li>
+            <li>Verifica si un servicio local o credencial guardada esta intentando autenticarse con una clave caducada</li>
+            <li>Refuerza contraseñas, limita RDP/SMB expuestos y revisa directivas de bloqueo de cuentas</li>
+"@
+            }
+            default { 
+                $safeFirstId = [System.Net.WebUtility]::HtmlEncode([string]$issueGroup.Group[0].Id)
+                $safeFirstSource = [System.Net.WebUtility]::HtmlEncode([string]$issueGroup.Group[0].Source)
+                $htmlContent += @"
+            <li>Busca en linea el ID del evento especifico ($safeFirstId) combinado con el origen ($safeFirstSource)</li>
             <li>Considera usar el Foro de Microsoft o comunidades especializadas para soluciones especificas</li>
 "@
             }
@@ -1591,12 +1647,12 @@ function Export-DetailedEventReport {
 "@
     
     # Guardar el reporte
-    Set-Content -Path $reportPath -Value $htmlContent -Encoding UTF8
+    Set-Content -LiteralPath $reportPath -Value $htmlContent -Encoding UTF8
     
     Write-Host "`n[OK] Reporte detallado generado en: '$reportPath'" -ForegroundColor Green
     $openChoice = Read-Host "Deseas abrir el reporte ahora? (S/N)"
     if ($openChoice.ToUpper() -eq 'S') {
-        Start-Process $reportPath
+        Start-Process -FilePath $reportPath
     }
 }
 
@@ -1610,13 +1666,13 @@ function Export-EventResults {
     
     $parentDir = Split-Path -Parent $PSScriptRoot
     $diagDir = Join-Path -Path $parentDir -ChildPath "Diagnosticos"
-    if (-not (Test-Path $diagDir)) {
+    if (-not (Test-Path -LiteralPath $diagDir)) {
         New-Item -Path $diagDir -ItemType Directory | Out-Null
     }
     
     $timestamp = Get-Date -Format 'yyyy-MM-dd_HH-mm-ss'
-    $txtPath = Join-Path -Path $diagDir -ChildPath "$FileNamePrefix_$timestamp.txt"
-    $csvPath = Join-Path -Path $diagDir -ChildPath "$FileNamePrefix_$timestamp.csv"
+    $txtPath = Join-Path -Path $diagDir -ChildPath "${FileNamePrefix}_${timestamp}.txt"
+    $csvPath = Join-Path -Path $diagDir -ChildPath "${FileNamePrefix}_${timestamp}.csv"
     
     # Exportar a TXT (formato legible)
     $txtContent = @"
@@ -1656,7 +1712,7 @@ Reporte generado por Aegis Phoenix Suite v$($script:Version)
 by SOFTMAXTER
 "@
     
-    Set-Content -Path $txtPath -Value $txtContent -Encoding UTF8
+    Set-Content -LiteralPath $txtPath -Value $txtContent -Encoding UTF8
     
     # Exportar a CSV (para analisis de datos)
     $eventsForCsv = $Events | Select-Object @{
@@ -1681,13 +1737,13 @@ by SOFTMAXTER
         Expression = { $_.Id }
     }, @{
         Name = "Mensaje"
-        Expression = { ($_.Message -split "`r`n")[0] }
+        Expression = { if ([string]::IsNullOrWhiteSpace($_.Message)) { '(Mensaje no disponible)' } else { ([string]$_.Message -split "`r?`n")[0] } }
     }, @{
         Name = "Log"
         Expression = { $_.LogName }
     }
     
-    $eventsForCsv | Export-Csv -Path $csvPath -Encoding UTF8 -NoTypeInformation
+    $eventsForCsv | Export-Csv -LiteralPath $csvPath -Encoding UTF8 -NoTypeInformation
     
     Write-Host "`n[OK] Resultados exportados correctamente:" -ForegroundColor Green
     Write-Host "   - TXT (legible): $txtPath"
@@ -1695,6 +1751,6 @@ by SOFTMAXTER
     
     $openChoice = Read-Host "`nDeseas abrir la carpeta con los resultados? (S/N)"
     if ($openChoice.ToUpper() -eq 'S') {
-        Start-Process $diagDir
+        Start-Process -FilePath 'explorer.exe' -ArgumentList "`"$diagDir`""
     }
 }

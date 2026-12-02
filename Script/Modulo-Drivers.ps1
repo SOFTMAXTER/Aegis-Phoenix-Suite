@@ -1,4 +1,4 @@
-# =================================================================
+﻿# =================================================================
 #  Modulo-Drivers
 #
 #  CONTENIDO   : Show-DriverMenu
@@ -161,12 +161,6 @@ function Show-DriverMenu {
     $colDate.ReadOnly = $true
     $grid.Columns.Add($colDate) | Out-Null
 
-    # Columna oculta para ID objeto
-    $colObj = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
-    $colObj.Name = "ObjID"
-    $colObj.Visible = $false
-    $grid.Columns.Add($colObj) | Out-Null
-
     $form.Controls.Add($grid)
 
     # --- 4. PANEL DE DETALLES ---
@@ -187,7 +181,9 @@ function Show-DriverMenu {
     # --- 5. BARRA DE ESTADO ---
     $progressBar = New-Object System.Windows.Forms.ProgressBar
     $progressBar.Location = New-Object System.Drawing.Point(20, 570)
-    $progressBar.Size = New-Object System.Drawing.Size(990, 10)
+    $progressBar.Size = New-Object System.Drawing.Size(990, 12)
+    $progressBar.Style = "Continuous"
+    $progressBar.Visible = $false
     $form.Controls.Add($progressBar)
 
     $lblStatus = New-Object System.Windows.Forms.Label
@@ -292,10 +288,30 @@ function Show-DriverMenu {
         $grid.ClearSelection()
     }
 
+    # --- HELPER DE BLOQUEO DE CONTROLES ---
+    $SetBusy = {
+        param([bool]$Busy)
+        $enabled = -not $Busy
+        $btnRefresh.Enabled   = $enabled
+        $btnSelectAll.Enabled = $enabled
+        $btnBackup.Enabled    = $enabled
+        $btnRestore.Enabled   = $enabled
+        $btnDelete.Enabled    = $enabled
+        $chkForce.Enabled     = $enabled
+        $txtSearch.Enabled    = $enabled
+        $chkShowMS.Enabled    = $enabled
+        $form.Cursor = if ($Busy) { [System.Windows.Forms.Cursors]::WaitCursor } else { [System.Windows.Forms.Cursors]::Default }
+    }
+
     # --- LOGICA: ESCANEAR SISTEMA (Lento) ---
     $ScanDrivers = {
         $lblStatus.Text = "Escaneando Driver Store... (Esto puede tardar)"
-        $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+        $lblStatus.ForeColor = [System.Drawing.Color]::Yellow
+        & $SetBusy -Busy $true
+        $progressBar.Style = "Marquee"
+        $progressBar.MarqueeAnimationSpeed = 30
+        $progressBar.Visible = $true
+        $form.Refresh()
         [System.Windows.Forms.Application]::DoEvents()
 
         try {
@@ -306,9 +322,13 @@ function Show-DriverMenu {
             $lblStatus.Text = "Error al leer drivers: $_"
             $lblStatus.ForeColor = [System.Drawing.Color]::Salmon
             $driverState.Cache = @()
+        } finally {
+            $progressBar.Visible = $false
+            $progressBar.Style = "Continuous"
+            $progressBar.Value = 0
+            & $SetBusy -Busy $false
         }
-        
-        $form.Cursor = [System.Windows.Forms.Cursors]::Default
+
         & $RenderGrid
     }
 
@@ -319,7 +339,7 @@ function Show-DriverMenu {
     $chkShowMS.Add_CheckedChanged({ & $RenderGrid })
 
     $grid.Add_SelectionChanged({
-        if ($grid.SelectedRows.Count -gt 0) {
+        if ($grid.SelectedRows.Count -gt 0 -and $null -ne $grid.SelectedRows[0].Tag) {
             $d = $grid.SelectedRows[0].Tag
             $lblDetailPath.Text = "Origen: $($d.OriginalFileName) | Firmado por: $($d.SignerName)"
         }
@@ -332,40 +352,62 @@ function Show-DriverMenu {
 
     # --- ACCION: BACKUP ---
     $btnBackup.Add_Click({
+        $grid.EndEdit() | Out-Null
         $targets = @($grid.Rows | Where-Object { $_.Cells[0].Value } | ForEach-Object { $_.Cells["InfName"].Value })
-        if ($targets.Count -eq 0) { [System.Windows.Forms.MessageBox]::Show("Selecciona drivers.", "Aviso", 0, 48); return }
+        if ($targets.Count -eq 0) { [System.Windows.Forms.MessageBox]::Show("Selecciona drivers.", "Aviso", 0, 48) | Out-Null; return }
 
-        $dlg = New-Object System.Windows.Forms.FolderBrowserDialog; $dlg.Description = "Carpeta de destino"
-        if ($dlg.ShowDialog() -ne 'OK') { return }
+        $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+        $dlg.Description = "Carpeta de destino"
+        $selectedBackupPath = $null
+        try {
+            if ($dlg.ShowDialog() -ne 'OK') { return }
+            $selectedBackupPath = $dlg.SelectedPath
+        } finally {
+            $dlg.Dispose()
+        }
         
-        $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
-        $progressBar.Value = 0; $progressBar.Maximum = $targets.Count; $cnt = 0; $errs = 0
+        & $SetBusy -Busy $true
+        $progressBar.Style = "Continuous"
+        $progressBar.Value = 0
+        $progressBar.Maximum = [Math]::Max(1, $targets.Count)
+        $progressBar.Visible = $true
+        $cnt = 0; $errs = 0
 
         try {
             foreach ($inf in $targets) {
-                $cnt++; $progressBar.Value = $cnt
-                $lblStatus.Text = "Exportando $inf..."
+                $lblStatus.Text = "Exportando ($($cnt + 1)/$($targets.Count)): $inf..."
+                $lblStatus.ForeColor = [System.Drawing.Color]::Cyan
+                $form.Refresh()
                 [System.Windows.Forms.Application]::DoEvents()
                 try {
-                    $nativeResult = Invoke-AegisNativeProcess -FilePath 'pnputil.exe' -ArgumentList @('/export-driver', $inf, $dlg.SelectedPath) -TimeoutSeconds 300
+                    $nativeResult = Invoke-AegisNativeProcess -FilePath 'pnputil.exe' -ArgumentList @('/export-driver', $inf, $selectedBackupPath) -TimeoutSeconds 300
                     Write-Log -LogLevel INFO -Message "DRIVERS: pnputil export '$inf': $($nativeResult.StdOut.Trim())"
                 } catch {
                     $errs++
                     Write-Log -LogLevel ERROR -Message "DRIVERS: Error exportando '$inf': $($_.Exception.Message)"
+                } finally {
+                    $cnt++
+                    $progressBar.Value = [Math]::Min($cnt, $progressBar.Maximum)
+                    $form.Refresh()
+                    [System.Windows.Forms.Application]::DoEvents()
                 }
             }
         } finally {
-            $form.Cursor = [System.Windows.Forms.Cursors]::Default
+            $progressBar.Visible = $false
+            $progressBar.Value = 0
+            & $SetBusy -Busy $false
         }
         
         $lblStatus.Text = "Backup finalizado."
-        [System.Windows.Forms.MessageBox]::Show("Exportados: $($targets.Count - $errs). Errores: $errs", "Resultado", 0, $(if ($errs -eq 0) { 64 } else { 48 }))
+        $lblStatus.ForeColor = [System.Drawing.Color]::LightGreen
+        [System.Windows.Forms.MessageBox]::Show("Exportados: $($targets.Count - $errs). Errores: $errs", "Resultado", 0, $(if ($errs -eq 0) { 64 } else { 48 })) | Out-Null
     })
 
     # --- ACCION: DELETE (NUEVO) ---
     $btnDelete.Add_Click({
+        $grid.EndEdit() | Out-Null
         $targets = @($grid.Rows | Where-Object { $_.Cells[0].Value } | ForEach-Object { $_.Tag })
-        if ($targets.Count -eq 0) { [System.Windows.Forms.MessageBox]::Show("Selecciona drivers para eliminar.", "Aviso", 0, 48); return }
+        if ($targets.Count -eq 0) { [System.Windows.Forms.MessageBox]::Show("Selecciona drivers para eliminar.", "Aviso", 0, 48) | Out-Null; return }
 
         $activeInfNames = @{}
         try {
@@ -377,7 +419,7 @@ function Show-DriverMenu {
             return
         }
 
-        $criticalClasses = @('System','HDC','SCSIAdapter','Storage','DiskDrive','Volume','Computer','Processor','Firmware')
+        $criticalClasses = @('System','HDC','SCSIAdapter','Storage','DiskDrive','Volume','Computer','Processor','Firmware','Display','Net','USB','Keyboard','Mouse','HIDClass')
         $blocked = @($targets | Where-Object {
             $_.BootCritical -eq $true -or $_.Inbox -eq $true -or $_.ClassName -in $criticalClasses
         })
@@ -399,19 +441,32 @@ function Show-DriverMenu {
              if ([System.Windows.Forms.MessageBox]::Show("HAS MARCADO 'FORZAR'.`nEsto eliminará el driver incluso si está en uso.`nConfirmación final?", "PELIGRO EXTREMO", 4, 16) -ne 'Yes') { return }
         }
 
-        $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
-        $progressBar.Value = 0; $progressBar.Maximum = $targets.Count; $cnt = 0; $errs = 0
+        & $SetBusy -Busy $true
+        $progressBar.Style = "Continuous"
+        $progressBar.Value = 0
+        $progressBar.Maximum = [Math]::Max(1, ($targets.Count * 2))
+        $progressBar.Visible = $true
+        $cnt = 0; $errs = 0; $rebootNeeded = $false
         $backupRoot = Join-Path (Split-Path -Parent $PSScriptRoot) ("Backup\Drivers\BeforeDelete_" + (Get-Date -Format 'yyyy-MM-dd_HH-mm-ss'))
-        New-Item -Path $backupRoot -ItemType Directory -Force -ErrorAction Stop | Out-Null
-        $journal = New-AegisOperationJournal -Module 'Drivers' -Action 'Delete' -Targets @($targets.Driver) -Metadata @{
-            BackupPath=$backupRoot; Force=[bool]$chkForce.Checked
-        }
+        $journal = $null
         $results = [System.Collections.Generic.List[object]]::new()
 
         try {
+            New-Item -Path $backupRoot -ItemType Directory -Force -ErrorAction Stop | Out-Null
+            $journal = New-AegisOperationJournal -Module 'Drivers' -Action 'Delete' -Targets @($targets.Driver) -Metadata @{
+                BackupPath=$backupRoot; Force=[bool]$chkForce.Checked
+            }
+
             # Respaldo obligatorio y aislado por paquete antes de tocar Driver Store.
+            $bIdx = 0
             foreach ($driver in $targets) {
+                $bIdx++
                 $inf = [string]$driver.Driver
+                $lblStatus.Text = "Respaldando ($bIdx/$($targets.Count)): $inf..."
+                $lblStatus.ForeColor = [System.Drawing.Color]::Yellow
+                $form.Refresh()
+                [System.Windows.Forms.Application]::DoEvents()
+
                 $driverBackup = Join-Path $backupRoot ($inf -replace '[^a-zA-Z0-9._-]', '_')
                 New-Item -Path $driverBackup -ItemType Directory -Force -ErrorAction Stop | Out-Null
                 $exportResult = Invoke-AegisNativeProcess -FilePath 'pnputil.exe' -ArgumentList @('/export-driver', $inf, $driverBackup) -TimeoutSeconds 300
@@ -419,37 +474,53 @@ function Show-DriverMenu {
                     throw "PnPUtil no dejo un archivo INF verificable para '$inf'. Se cancela toda la eliminacion."
                 }
                 $results.Add([PSCustomObject]@{ Driver=$inf; Step='Backup'; Success=$true; Output=$exportResult.StdOut.Trim() })
+                $cnt++
+                $progressBar.Value = [Math]::Min($cnt, $progressBar.Maximum)
+                $form.Refresh()
+                [System.Windows.Forms.Application]::DoEvents()
             }
 
+            $dIdx = 0
             foreach ($driver in $targets) {
+                $dIdx++
                 $inf = [string]$driver.Driver
-                $cnt++; $progressBar.Value = $cnt
-                $lblStatus.Text = "Eliminando $inf..."
+                $lblStatus.Text = "Eliminando ($dIdx/$($targets.Count)): $inf..."
+                $lblStatus.ForeColor = [System.Drawing.Color]::Cyan
+                $form.Refresh()
                 [System.Windows.Forms.Application]::DoEvents()
                 try {
                     $deleteArgs = @('/delete-driver', $inf)
                     if ($chkForce.Checked) { $deleteArgs += '/force' }
-                    $nativeResult = Invoke-AegisNativeProcess -FilePath 'pnputil.exe' -ArgumentList $deleteArgs -TimeoutSeconds 300
-                    $results.Add([PSCustomObject]@{ Driver=$inf; Step='Delete'; Success=$true; Output=$nativeResult.StdOut.Trim() })
+                    $nativeResult = Invoke-AegisNativeProcess -FilePath 'pnputil.exe' -ArgumentList $deleteArgs -TimeoutSeconds 300 -ValidExitCodes @(0, 3010)
+                    if ($nativeResult.ExitCode -eq 3010) { $rebootNeeded = $true }
+                    $results.Add([PSCustomObject]@{ Driver=$inf; Step='Delete'; Success=$true; ExitCode=$nativeResult.ExitCode; Output=$nativeResult.StdOut.Trim() })
                 } catch {
                     $errs++
                     $results.Add([PSCustomObject]@{ Driver=$inf; Step='Delete'; Success=$false; Error=$_.Exception.Message })
                     Write-Log -LogLevel ERROR -Message "DRIVERS: Error eliminando '$inf': $($_.Exception.Message)"
+                } finally {
+                    $cnt++
+                    $progressBar.Value = [Math]::Min($cnt, $progressBar.Maximum)
+                    $form.Refresh()
+                    [System.Windows.Forms.Application]::DoEvents()
                 }
             }
             Complete-AegisOperationJournal -Journal $journal -Status $(if ($errs -eq 0) { 'Completed' } else { 'Partial' }) -Results @($results) | Out-Null
         } catch {
             $errs = $targets.Count
             $results.Add([PSCustomObject]@{ Step='PreflightBackup'; Success=$false; Error=$_.Exception.Message })
-            Complete-AegisOperationJournal -Journal $journal -Status Failed -Results @($results) | Out-Null
+            if ($journal) { Complete-AegisOperationJournal -Journal $journal -Status Failed -Results @($results) | Out-Null }
             Write-Log -LogLevel ERROR -Message "DRIVERS: Eliminacion cancelada durante respaldo previo: $($_.Exception.Message)"
             [System.Windows.Forms.MessageBox]::Show("No se elimino ningun driver porque el respaldo previo no pudo completarse:`n`n$($_.Exception.Message)", "Operacion cancelada", 0, 16) | Out-Null
             return
         } finally {
-            $form.Cursor = [System.Windows.Forms.Cursors]::Default
+            $progressBar.Visible = $false
+            $progressBar.Value = 0
+            & $SetBusy -Busy $false
         }
         
-        [System.Windows.Forms.MessageBox]::Show("Eliminados: $($targets.Count - $errs). Errores: $errs", "Resultado", 0, $(if ($errs -eq 0) { 64 } else { 48 }))
+        $rebootNote = if ($rebootNeeded) { "`n`nSe requiere reiniciar el equipo para completar la eliminacion." } else { "" }
+        [System.Windows.Forms.MessageBox]::Show("Eliminados: $($targets.Count - $errs). Errores: $errs$rebootNote", "Resultado", 0, $(if ($errs -eq 0) { 64 } else { 48 })) | Out-Null
         & $ScanDrivers # Recargar lista
     })
 
@@ -457,36 +528,56 @@ function Show-DriverMenu {
     $btnRestore.Add_Click({
         $dlg = New-Object System.Windows.Forms.OpenFileDialog
         $dlg.Title = "Selecciona archivos .INF"; $dlg.Filter = "Drivers (*.inf)|*.inf"; $dlg.Multiselect = $true
-        if ($dlg.ShowDialog() -ne 'OK') { return }
+        $selectedFiles = @()
+        try {
+            if ($dlg.ShowDialog() -ne 'OK') { return }
+            $selectedFiles = @($dlg.FileNames)
+        } finally {
+            $dlg.Dispose()
+        }
+        if ($selectedFiles.Count -eq 0) { return }
         
-        $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
-        $progressBar.Value = 0; $progressBar.Maximum = $dlg.FileNames.Count; $cnt = 0; $errs = 0
-        
-        # /force solo es valido con /delete-driver; no debe enviarse al restaurar.
-        $argsBase = "/add-driver /install"
+        & $SetBusy -Busy $true
+        $progressBar.Style = "Continuous"
+        $progressBar.Value = 0
+        $progressBar.Maximum = [Math]::Max(1, $selectedFiles.Count)
+        $progressBar.Visible = $true
+        $cnt = 0; $errs = 0; $rebootNeeded = $false
 
         try {
-            foreach ($file in $dlg.FileNames) {
-                $cnt++; $progressBar.Value = $cnt
+            foreach ($file in $selectedFiles) {
                 $fname = [System.IO.Path]::GetFileName($file)
-                $lblStatus.Text = "Instalando $fname..."
+                $lblStatus.Text = "Instalando ($($cnt + 1)/$($selectedFiles.Count)): $fname..."
+                $lblStatus.ForeColor = [System.Drawing.Color]::Cyan
+                $form.Refresh()
                 [System.Windows.Forms.Application]::DoEvents()
                 try {
-                    $nativeResult = Invoke-AegisNativeProcess -FilePath 'pnputil.exe' -ArgumentList @('/add-driver', $file, '/install') -TimeoutSeconds 300
-                    Write-Log -LogLevel INFO -Message "DRIVERS: pnputil add '$fname': $($nativeResult.StdOut.Trim())"
+                    # 0 = exito, 259 = agregado al almacen sin dispositivo coincidente, 3010 = exito con reinicio pendiente
+                    $nativeResult = Invoke-AegisNativeProcess -FilePath 'pnputil.exe' -ArgumentList @('/add-driver', $file, '/install') -TimeoutSeconds 300 -ValidExitCodes @(0, 259, 3010)
+                    if ($nativeResult.ExitCode -eq 3010) { $rebootNeeded = $true }
+                    Write-Log -LogLevel INFO -Message "DRIVERS: pnputil add '$fname' (codigo $($nativeResult.ExitCode)): $($nativeResult.StdOut.Trim())"
                 } catch {
                     $errs++
                     Write-Log -LogLevel ERROR -Message "DRIVERS: Error instalando '$fname': $($_.Exception.Message)"
+                } finally {
+                    $cnt++
+                    $progressBar.Value = [Math]::Min($cnt, $progressBar.Maximum)
+                    $form.Refresh()
+                    [System.Windows.Forms.Application]::DoEvents()
                 }
             }
         } finally {
-            $form.Cursor = [System.Windows.Forms.Cursors]::Default
+            $progressBar.Visible = $false
+            $progressBar.Value = 0
+            & $SetBusy -Busy $false
         }
         
-        [System.Windows.Forms.MessageBox]::Show("Instalados: $($dlg.FileNames.Count - $errs). Errores: $errs", "Resultado", 0, $(if ($errs -eq 0) { 64 } else { 48 }))
+        $rebootNote = if ($rebootNeeded) { "`n`nSe requiere reiniciar el equipo para completar la instalacion." } else { "" }
+        [System.Windows.Forms.MessageBox]::Show("Instalados: $($selectedFiles.Count - $errs). Errores: $errs$rebootNote", "Resultado", 0, $(if ($errs -eq 0) { 64 } else { 48 })) | Out-Null
         & $ScanDrivers
     })
 
+    Set-AegisWindowTheme -Form $form
     $form.ShowDialog() | Out-Null
     $form.Dispose()
 }

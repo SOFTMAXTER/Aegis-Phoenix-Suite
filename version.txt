@@ -1,1 +1,14 @@
-4.9.6
+4.9.7
+======================================================================
+NOVEDADES EN LA VERSION 4.9.7 (CHANGELOG)
+- NUEVO Modulo-UI.ps1: motor de menus de consola con navegacion por teclado (flechas, Enter, Esc), paneles con descripcion de cada opcion, ajuste automatico de texto al ancho de la consola y tema de ventana.
+- Menu principal reorganizado en 5 secciones: Diagnostico e informes, Mantenimiento y limpieza, Aplicaciones y servicios, Configuracion del equipo y Respaldos y recuperacion. Se eliminan los menus Optimizacion, Mantenimiento y Herramientas Avanzadas.
+- Gestion de software: el modulo multi-motor (Winget/Chocolatey) fue reemplazado por UniGetUI. Ahora se puede abrir la pagina oficial de descarga o instalarlo automaticamente con Winget.
+- Catalogo de Ajustes ampliado de 77 a 102 tweaks: rutas largas, Almacenamiento Reservado, LLMNR, AutoRun USB, PUA en Defender, Click to Do e IA en Paint/Bloc de Notas, Game Mode, historial del portapapeles, vista compacta y mas opciones del Explorador y la barra de tareas.
+- Ajustes reversibles: 20 tweaks con respaldo del estado previo (antes 6), restriccion por compilacion de Windows en 17 (antes 2) y nuevas funciones de apoyo para el Almacenamiento Reservado.
+- Catalogo de Servicios ampliado de 45 a 71 entradas (Spooler, Bluetooth, tarjetas inteligentes, sensores, Escritorio remoto, diagnostico, entre otros). El servicio PrintSpooler pasa a llamarse Spooler.
+- Inventario: nuevo detalle de GPU y memoria de video (VRAM), inventario de antivirus via Centro de seguridad, resumen imprimible para el cliente (HTML) con opcion de ocultar usuarios, MAC y numeros de serie, y capturas Antes/Despues del servicio para comparar cambios.
+- Firewall por aplicacion: ahora crea una regla de salida y una de entrada por cada .exe bloqueado, elimina tambien las reglas anteriores al desbloquear, escapa correctamente los argumentos al elevar y muestra los errores en una ventana.
+- Respaldos, Reubicacion de carpetas y Limpieza: nueva enumeracion segura de archivos (omite puntos de reparse y recopila los errores de acceso), manejo correcto de rutas raiz en Robocopy.
+- Nucleo: sesion de log inicializada de forma centralizada, liberacion segura del mutex de instancia unica y funciones compartidas (selector de carpetas, instantaneas de servicios, reinicio del Explorador) movidas al script principal.
+======================================================================

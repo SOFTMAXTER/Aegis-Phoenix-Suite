@@ -1,14 +1,27 @@
-# Aegis Phoenix Suite v4.9.6 by SOFTMAXTER
+# Aegis Phoenix Suite v4.9.7 by SOFTMAXTER
 
 <p align="center">
-  <img width="240" height="240" alt="Aegis Phoenix Logo" src="https://github.com/user-attachments/assets/af8bea3e-c512-4b93-9b8b-5ca04aed4dc8" />
+  <img width="240" height="240" alt="Aegis Phoenix Logo" src="https://github.com/user-attachments/assets/0ccf3143-8d95-44b8-bfef-c16865d6c874" />
 </p>
 
 **Aegis Phoenix Suite** es un completo script de PowerShell diseñado para simplificar la administración, optimización y mantenimiento de los sistemas operativos Windows 10 y 11. El script encapsula complejas operaciones de `DISM`, directivas de registro, `PowerShell` y gestores de paquetes en una interfaz híbrida que combina la eficiencia de la consola con la usabilidad de **nuevas interfaces gráficas (GUI)** modernas y fáciles de usar.
 
 Fue creado para administradores de TI, técnicos de soporte y entusiastas de Windows que necesitan aplicar una amplia gama de mejoras, reparaciones y personalizaciones de manera eficiente, controlada y reversible.
 
-## Novedades:
+## Novedades en la Versión v4.9.7 (Changelog)
+
+* **Nuevo Motor de Menús de Consola (`Modulo-UI.ps1`)**: Navegación por teclado (`↑ ↓`, `Enter`, `Esc`), paneles con la descripción de cada opción y ajuste automático del texto al ancho de la consola.
+* **Menú Principal Reorganizado en 5 Secciones**: Diagnóstico e informes, Mantenimiento y limpieza, Aplicaciones y servicios, Configuración del equipo y Respaldos y recuperación.
+* **Gestión de Software con UniGetUI**: El módulo multi-motor (`Winget`/`Chocolatey`) fue reemplazado por UniGetUI; se puede abrir su página oficial de descarga o instalarlo automáticamente con `Winget`.
+* **Catálogo de Ajustes Ampliado (77 → 102 tweaks)**: Rutas largas, Almacenamiento Reservado, LLMNR, AutoRun en USB, protección PUA en Defender, `Click to Do`, funciones de IA en Paint/Bloc de Notas, Modo de Juego, historial del portapapeles y más opciones del Explorador y la barra de tareas.
+* **Ajustes Más Seguros y Reversibles**: 20 tweaks guardan el estado previo para poder restaurarlo (antes 6) y 17 se restringen por compilación de Windows (antes 2).
+* **Catálogo de Servicios Ampliado (45 → 71)**: Spooler, Bluetooth, tarjetas inteligentes, sensores, Escritorio remoto y servicios de diagnóstico, entre otros. `PrintSpooler` pasa a llamarse `Spooler`.
+* **Inventario Mejorado**: Detalle de GPU y memoria de video (VRAM), inventario de antivirus desde el Centro de seguridad, resumen imprimible para el cliente (HTML) con opción de ocultar usuarios, MAC y números de serie, y capturas *Antes/Después* del servicio para comparar cambios.
+* **Firewall por Aplicación Reforzado**: Crea una regla de salida y otra de entrada por cada `.exe` bloqueado, elimina también las reglas anteriores al desbloquear, escapa correctamente los argumentos al elevar y muestra los errores en una ventana.
+* **Enumeración Segura de Archivos**: Respaldos, Reubicación de carpetas y Limpieza omiten puntos de reparse y recopilan los errores de acceso; Robocopy maneja correctamente las rutas raíz.
+* **Núcleo más Robusto**: Sesión de log inicializada de forma centralizada, liberación segura del mutex de instancia única y funciones compartidas (selector de carpetas, instantáneas de servicios, reinicio del Explorador) movidas al script principal.
+
+### Novedades de Versiones Anteriores
 
 * **Monitoreo de Eventos en Tiempo Real (Experimental)**: Nuevo modo dentro del Analizador de Eventos que muestra en vivo los eventos del sistema a medida que ocurren, con filtros por nivel de severidad, registros a monitorear y duración configurable.
 * **Control de Firewall por Aplicación (Menú Contextual)**: Nuevos tweaks en el Gestor de Ajustes para añadir "Bloquear en Firewall" / "Desbloquear de Firewall" al menú contextual de archivos `.exe`, ejecutados mediante un auxiliar elevado que valida la ruta y el hash del ejecutable.
@@ -23,7 +36,7 @@ Fue creado para administradores de TI, técnicos de soporte y entusiastas de Win
 * **Registro Completo de Actividad**: Todas las acciones se guardan en `Logs/Registro.log` para auditoría.
 * **Gestor de Ajustes Visual y Dinámico**: GUI optimizada con buscador y filtrado por categorías para aplicar tweaks de rendimiento, seguridad, privacidad y UI de Windows 11.
 * **Gestor de Servicios Inteligente**: Interfaces gráficas dedicadas para servicios de sistema y de terceros, con diferenciación visual de estados y protección de configuración original.
-* **Gestor de Software Resiliente (Multi-Motor)**: Integra `Winget` y `Chocolatey` para actualizaciones y descargas masivas.
+* **Gestión de Software con UniGetUI**: Descarga UniGetUI desde su sitio oficial o instálalo automáticamente con `Winget` para administrar actualizaciones e instalaciones desde su interfaz gráfica.
 * **Gestión de Inicio 100% Nativa**: GUI para administrar programas de inicio (Registro, Carpetas y Tareas) replicando los valores binarios del Administrador de Tareas.
 * **Inventario Profesional**: Generación de reportes detallados (TXT, HTML, CSV) incluyendo salud de discos (S.M.A.R.T.), RAM, GPU y actualizaciones.
 * **Herramientas de Diagnóstico y Respaldo**: Diagnóstico de red, análisis inteligente de logs de eventos, respaldo de datos de usuario (Robocopy) y reubicación de carpetas de usuario.
@@ -66,6 +79,7 @@ Fue creado para administradores de TI, técnicos de soporte y entusiastas de Win
         ├── Modulo-Sistema.ps1
         ├── Modulo-Software.ps1
         ├── Modulo-TareasProgramadas.ps1
+        ├── Modulo-UI.ps1
         ├── Modulo-Wi-fi.ps1
         └── Catalogos/
             ├── Ajustes.ps1
@@ -82,67 +96,82 @@ Fue creado para administradores de TI, técnicos de soporte y entusiastas de Win
 
 ### Menú Principal
 
-Al iniciar, se presentan las categorías principales de la suite.
+Al iniciar, se muestra el menú de inicio con navegación por teclado (`↑ ↓` para mover, `Enter` para abrir y `Esc` para salir/volver). Las herramientas se agrupan en cinco secciones, seguidas de las opciones de la suite (Registro de actividad, Acerca de y Salir).
 
-* **1. Crear Punto de Restauración**: Utiliza `Checkpoint-Computer` con gestión robusta del servicio VSS.
-* **2. Módulo de Optimizacion y Limpieza**: Accede a las herramientas de rendimiento.
-* **3. Módulo de Mantenimiento y Reparación**: Utilidades de diagnóstico y reparación del SO.
-* **4. Herramientas Avanzadas**: Módulos de nivel experto (Tweaks, Inventario, Drivers, Software, Admin).
-* **L. Ver Registro de Actividad (Log)**: Abre el historial de acciones.
+### 1. Diagnóstico e Informes
 
-### 2. Módulo de Optimización y Limpieza
+* **Inventario del equipo**: Hardware, VRAM, antivirus y software (ver detalle más abajo).
+* **Analizar eventos de Windows**: Analizador Inteligente de Registros de Eventos (ver detalle más abajo).
+* **Informes de energía y batería**: Diagnósticos `powercfg` (Energy, Battery, Sleep) con barra de progreso visual.
+* **Diagnosticar y reparar la red**: Submenú con GUI y consola para Ping, DNS, Tracert, limpiar caché DNS, renovar IP y Reset completo de pila de red.
 
-* **1. Gestor de Servicios No Esenciales (GUI)**: Nueva interfaz gráfica con buscador y filtros por categoría. Permite deshabilitar o restaurar servicios del sistema con descripciones detalladas.
-* **2. Optimizar Servicios de Programas Instalados (GUI)**: Panel visual que detecta servicios no nativos. Crea backups automáticos en JSON y permite alternar su estado.
-* **3. Módulo de Limpieza Profunda (GUI)**: Interfaz gráfica que permite "Escanear" el espacio ocupado por temporales, cachés y `Windows.old`. Incluye ejecución robusta de `CleanMgr` y limpieza de cachés de iconos/miniaturas.
-* **4. Eliminar Apps Preinstaladas (GUI)**: Gestor visual de Bloatware. Clasifica apps por colores (Verde=Protegido, Naranja=Recomendado). Permite selección múltiple y limpieza de residuos en AppData.
-* **5. Gestionar Programas de Inicio (GUI)**: Panel interactivo para habilitar, deshabilitar o eliminar programas de arranque (Registro, Carpetas, Tareas). Muestra rutas y comandos detallados.
+### 2. Mantenimiento y Limpieza
 
-### 3. Módulo de Mantenimiento y Reparación
+* **Reparar archivos de Windows**: Secuencia inteligente: `DISM /ScanHealth` -> `DISM /RestoreHealth` (si es necesario) -> `sfc /scannow`. Incluye programación de `CHKDSK` con detección de idioma.
+* **Analizar y optimizar unidades**: Desfragmentación (HDD) o TRIM (SSD) con reportes en tiempo real.
+* **Reconstruir el índice de búsqueda**: Purgado y regeneración de la base de datos de Windows Search.
+* **Liberar espacio en disco (GUI)**: Interfaz gráfica que permite "Escanear" el espacio ocupado por temporales, cachés y `Windows.old`. Incluye ejecución robusta de `CleanMgr` y limpieza de cachés de iconos/miniaturas.
+* **Limpiar cachés de Windows**: Limpieza selectiva de DNS, ARP, iconos, Tienda de Windows, fuentes y SSL.
+* **Limpiar cachés de navegadores**: Detecta y limpia cachés de Chrome, Edge, Brave, Opera y Firefox, gestionando el cierre de procesos.
+* **Purgar RAM en espera (experimental)**: Usa `EmptyStandbyList.exe` para liberar memoria en espera (Standby List).
 
-* **1. Verificar y Reparar Archivos del Sistema**: Secuencia inteligente: `DISM /ScanHealth` -> `DISM /RestoreHealth` (si es necesario) -> `sfc /scannow`. Incluye programación de `CHKDSK` con detección de idioma.
-* **2. Limpiar Caches de Sistema**: Limpieza de DNS, ARP, Tienda de Windows, Fuentes, SSL y caché de iconos.
-* **3. Optimizar Unidades**: Desfragmentación (HDD) o TRIM (SSD) con reportes en tiempo real.
-* **4. Generar Reporte de Salud (Energía)**: Diagnósticos `powercfg` (Energy, Battery, Sleep) con barra de progreso visual.
-* **5. Purgar Memoria RAM**: Usa `EmptyStandbyList.exe` para liberar memoria en espera (Standby List).
-* **6. Diagnostico y Reparacion de Red**: Submenú con GUI y consola para Ping, DNS, Tracert, limpiar caché DNS, renovar IP y Reset completo de pila de red.
-* **7. Reconstruir Índice de Búsqueda**: Purgado y regeneración de la base de datos de Windows Search.
-* **8. Limpieza Profunda de Cache de Navegadores**: Detecta y limpia cachés de Chrome, Edge, Brave, Opera y Firefox, gestionando el cierre de procesos.
+### 3. Aplicaciones y Servicios
 
-### 4. Herramientas Avanzadas
+* **Instalar y actualizar software**: Descarga UniGetUI o instálalo con `Winget` (ver detalle más abajo).
+* **Programas de inicio (GUI)**: Panel interactivo para habilitar, deshabilitar o eliminar programas de arranque (Registro, Carpetas, Tareas). Muestra rutas y comandos detallados.
+* **Revisar aplicaciones preinstaladas (GUI)**: Gestor visual de Bloatware. Clasifica apps por colores (Verde=Protegido, Naranja=Recomendado). Permite selección múltiple y limpieza de residuos en AppData.
+* **Servicios de Windows (GUI)**: Interfaz gráfica con buscador y filtros por categoría. Permite deshabilitar o restaurar servicios del sistema con descripciones detalladas.
+* **Servicios de aplicaciones (GUI)**: Panel visual que detecta servicios no nativos. Crea backups automáticos en JSON y permite alternar su estado.
 
-#### → Gestor de Ajustes del Sistema (GUI Optimizada)
+### 4. Configuración del Equipo
+
+* **Ajustes de Windows**: Gestor de Ajustes del Sistema (ver detalle más abajo).
+* **Administrar controladores**: Gestión de Drivers (ver detalle más abajo).
+* **Administración del sistema**: Submenú con tareas programadas, reubicación de carpetas, perfiles Wi-Fi y registros de eventos (ver detalle más abajo).
+
+### 5. Respaldos y Recuperación
+
+* **Respaldar archivos de usuario**: Herramienta de Respaldo de Datos de Usuario (ver detalle más abajo).
+* **Crear punto de restauración**: Utiliza `Checkpoint-Computer` con gestión robusta del servicio VSS.
+
+---
+
+## Detalle de las Herramientas
+
+### → Gestor de Ajustes del Sistema (GUI Optimizada)
 
 * **Nueva Interfaz**: Ventana gráfica con buscador en tiempo real y filtrado por categorías.
-* **Control Total**: Permite activar/desactivar ajustes individuales (Rendimiento, Privacidad, UI, Seguridad).
+* **Control Total**: Permite activar/desactivar 102 ajustes individuales (Rendimiento, Privacidad, UI, Seguridad, Red), muchos con respaldo del estado previo y restricción por compilación de Windows.
 * **Estado Visual**: Muestra claramente si un ajuste está `[Activado]` (Verde) o `[Desactivado]` (Rojo/Salmón).
-* **Bloqueo de Apps por Firewall**: Tweak que añade "Bloquear en Firewall" / "Desbloquear de Firewall" al menú contextual de cualquier `.exe`, apoyado en `Invoke-AegisFirewallAction.ps1` para crear/eliminar la regla con privilegios elevados.
+* **Bloqueo de Apps por Firewall**: Tweak que añade "Bloquear en Firewall" / "Desbloquear de Firewall" al menú contextual de cualquier `.exe`, apoyado en `Invoke-AegisFirewallAction.ps1` para crear/eliminar las reglas de entrada y salida con privilegios elevados.
 
-#### → Inventario y Reportes del Sistema
+### → Inventario y Reportes del Sistema
 
 * Genera reportes detallados en `.txt`, `.html` (interactivo y moderno) o `.csv`.
-* Información exhaustiva: Sistema, Hardware, RAM (detalles de slots), Usuarios, Seguridad, Discos (S.M.A.R.T.), Procesos Top, Updates y Software instalado.
+* Información exhaustiva: Sistema, Hardware, GPU y memoria de video (VRAM), RAM (detalles de slots), Usuarios, Seguridad y antivirus, Discos (S.M.A.R.T.), Procesos Top, Updates y Software instalado.
+* **Resumen para el cliente (HTML)**: Informe imprimible que permite elegir qué datos compartir, con opción de ocultar usuarios, MAC y números de serie.
+* **Captura Antes/Después del servicio**: Guarda el inventario previo y lo compara con el estado actual del mismo equipo para documentar los cambios realizados.
 
-#### → Gestión de Drivers (GUI)
+### → Gestión de Drivers (GUI)
 
 * **Interfaz Visual**: Tabla con todos los drivers de terceros instalados.
 * **Backup Selectivo**: Permite marcar drivers específicos o todos para exportar usando `pnputil`.
 * **Gestión Total**: Opciones para Instalar (Restaurar) y Eliminar drivers del almacén (con modo forzado).
 
-#### → Gestión de Software (Multi-Motor)
+### → Gestión de Software (UniGetUI)
 
-* **Selector de Motor**: Cambia dinámicamente entre `Winget` y `Chocolatey`.
-* **Actualizaciones**: Busca actualizaciones disponibles y permite aplicarlas selectivamente mediante GUI.
-* **Instalación**: Búsqueda e instalación individual o en masa (desde archivo `.txt`).
+* **Descargar UniGetUI**: Abre la página oficial de Devolutions para descargar el gestor.
+* **Instalar UniGetUI automáticamente**: Lo instala mediante Windows Package Manager (`Winget`).
+* **Gestión desde UniGetUI**: Búsqueda, instalación y actualización de programas desde su propia interfaz gráfica.
 
-#### → Administración de Sistema (Submenú)
+### → Administración de Sistema (Submenú)
 
-1.  **Limpiar Registros de Eventos**: Borrado seguro de logs de Windows (Application, Security, System, Setup).
-2.  **Gestionar Tareas Programadas de Terceros (GUI)**: Interfaz para habilitar/deshabilitar/eliminar tareas programadas no nativas.
-3.  **Reubicar Carpetas de Usuario**: Asistente seguro para mover carpetas personales (Escritorio, Documentos, etc.) a otra unidad, actualizando el registro.
-4.  **Gestor de Claves Wi-Fi (GUI)**: Visualiza todas las redes guardadas, muestra contraseñas, permite exportar (Backup), importar y eliminar perfiles.
+1.  **Tareas Programadas de Terceros (GUI)**: Interfaz para habilitar/deshabilitar/eliminar tareas programadas no nativas.
+2.  **Reubicar Carpetas de Usuario**: Asistente seguro para mover carpetas personales (Escritorio, Documentos, etc.) a otra unidad, actualizando el registro.
+3.  **Perfiles Wi-Fi Guardados (GUI)**: Visualiza todas las redes guardadas, muestra contraseñas, permite exportar (Backup), importar y eliminar perfiles.
+4.  **Respaldar y Borrar Registros de Eventos**: Exporta cada registro de Windows (Application, Security, System, Setup) antes de borrar sus eventos.
 
-#### → Analizador Inteligente de Registros de Eventos
+### → Analizador Inteligente de Registros de Eventos
 
 * **Escaneo Rápido**: Detecta patrones de problemas comunes en las últimas 24h.
 * **Análisis Profundo**: Filtros personalizados por fecha, severidad y origen.
@@ -150,7 +179,7 @@ Al iniciar, se presentan las categorías principales de la suite.
 * **Reporte HTML**: Genera informes interactivos y visuales.
 * **Base de Conocimientos**: Soluciones integradas para errores comunes (ID 153, 41, etc.).
 
-#### → Herramienta de Respaldo de Datos de Usuario
+### → Herramienta de Respaldo de Datos de Usuario
 
 * Interfaz para `Robocopy` con modos Copia, Espejo (Mirror) y Mover.
 * Validación anti-bucle y cálculo de espacio previo.
@@ -189,7 +218,7 @@ El desarrollo de estas herramientas de automatización y sus interfaces nativas 
 
 Este script realiza operaciones avanzadas que modifican el sistema. El autor no se hace responsable de la pérdida de datos o daños que puedan ocurrir en tu sistema.
 
-**Se recomienda encarecidamente crear una copia de seguridad y utilizar la función "Crear Punto de Restauracion" (Opción 1) antes de aplicar cambios importantes.**
+**Se recomienda encarecidamente crear una copia de seguridad y utilizar la función "Crear punto de restauración" (sección Respaldos y recuperación) antes de aplicar cambios importantes.**
 
 ## 📝 Licencia y Modelo de Negocio (Dual Licensing)
 

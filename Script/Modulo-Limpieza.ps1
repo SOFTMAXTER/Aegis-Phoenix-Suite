@@ -1,4 +1,4 @@
-# =================================================================
+﻿# =================================================================
 #  Modulo-Limpieza
 #
 #  CONTENIDO   : Show-CleaningMenu, Clean-BrowserCaches
@@ -39,15 +39,44 @@
 # Please contact softmaxter@hotmail.com for commercial licensing inquiries.
 # ==============================================================================
 
+function Get-AegisSafeCleanupEntries {
+    param([Parameter(Mandatory=$true)][string]$RootPath)
+    $files = [System.Collections.Generic.List[System.IO.FileInfo]]::new()
+    $dirs = [System.Collections.Generic.List[System.IO.DirectoryInfo]]::new()
+    $errors = [System.Collections.Generic.List[string]]::new()
+    $queue = [System.Collections.Generic.Queue[string]]::new()
+    $queue.Enqueue($RootPath)
+
+    while ($queue.Count -gt 0) {
+        $currentDir = $queue.Dequeue()
+        try {
+            $entries = @(Get-ChildItem -LiteralPath $currentDir -Force -ErrorAction Stop)
+        } catch {
+            $errors.Add("Enumeracion '$currentDir': $($_.Exception.Message)")
+            continue
+        }
+        foreach ($entry in $entries) {
+            # Nunca seguir enlaces simbolicos ni junctions (previene borrado fuera de ruta al correr como Admin)
+            if (($entry.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+            if ($entry.PSIsContainer) {
+                $dirs.Add($entry)
+                $queue.Enqueue($entry.FullName)
+            } else {
+                $files.Add($entry)
+            }
+        }
+    }
+    return [PSCustomObject]@{ Files=$files; Directories=$dirs; Errors=$errors }
+}
+
 function Get-CleanableSize {
     param([string[]]$Paths)
     [long]$totalSize = 0
     foreach ($path in $Paths) {
         try {
-            if (Test-Path -LiteralPath $path) {
-                Get-ChildItem -LiteralPath $path -Recurse -Force -File -ErrorAction Stop | ForEach-Object {
-                    $totalSize += [long]$_.Length
-                }
+            if (Test-Path -LiteralPath $path -PathType Container) {
+                $scan = Get-AegisSafeCleanupEntries -RootPath $path
+                foreach ($f in $scan.Files) { $totalSize += [long]$f.Length }
             }
         }
         catch {
@@ -68,52 +97,51 @@ function Remove-FilesSafely {
     Write-Host "   - Limpiando: $Path" -ForegroundColor Gray
     
     $result = [ordered]@{ Path=$Path; Scanned=0; Deleted=0; Failed=0; FreedBytes=[long]0; Errors=[System.Collections.Generic.List[string]]::new() }
-    if (-not (Test-Path -LiteralPath $Path)) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Container)) {
         Write-Host "     [INFO] La ruta '$Path' no existe." -ForegroundColor Gray
         return [PSCustomObject]$result
     }
 
-    try {
-        Get-ChildItem -LiteralPath $Path -Recurse -Force -File -ErrorAction Stop | ForEach-Object {
-            $file = $_
-            $result.Scanned++
-            $length = [long]$file.Length
-            try {
-                Remove-Item -LiteralPath $file.FullName -Force -ErrorAction Stop
-                $result.Deleted++
-                $result.FreedBytes += $length
-            } catch {
-                if ($ForceSystemFiles) {
-                    try {
-                        $item = Get-Item -LiteralPath $file.FullName -Force -ErrorAction Stop
-                        $item.IsReadOnly = $false
-                        Remove-Item -LiteralPath $file.FullName -Force -ErrorAction Stop
-                        $result.Deleted++
-                        $result.FreedBytes += $length
-                    } catch {
-                        $result.Failed++
-                        $result.Errors.Add("$($file.FullName): $($_.Exception.Message)")
-                    }
-                } else {
+    $scan = Get-AegisSafeCleanupEntries -RootPath $Path
+    foreach ($enumErr in $scan.Errors) {
+        $result.Failed++
+        $result.Errors.Add($enumErr)
+    }
+
+    foreach ($file in $scan.Files) {
+        $result.Scanned++
+        $length = [long]$file.Length
+        try {
+            Remove-Item -LiteralPath $file.FullName -Force -ErrorAction Stop
+            $result.Deleted++
+            $result.FreedBytes += $length
+        } catch {
+            if ($ForceSystemFiles) {
+                try {
+                    $item = Get-Item -LiteralPath $file.FullName -Force -ErrorAction Stop
+                    $item.IsReadOnly = $false
+                    Remove-Item -LiteralPath $file.FullName -Force -ErrorAction Stop
+                    $result.Deleted++
+                    $result.FreedBytes += $length
+                } catch {
                     $result.Failed++
                     $result.Errors.Add("$($file.FullName): $($_.Exception.Message)")
                 }
+            } else {
+                $result.Failed++
+                $result.Errors.Add("$($file.FullName): $($_.Exception.Message)")
             }
         }
-    } catch {
-        $result.Failed++
-        $result.Errors.Add("Enumeracion: $($_.Exception.Message)")
     }
 
-    try {
-        @(Get-ChildItem -LiteralPath $Path -Directory -Force -Recurse -ErrorAction Stop |
-            Sort-Object { $_.FullName.Length } -Descending) | ForEach-Object {
-                if (-not (Get-ChildItem -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue | Select-Object -First 1)) {
-                    Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
-                }
+    foreach ($dir in @($scan.Directories | Sort-Object { $_.FullName.Length } -Descending)) {
+        try {
+            if (-not (Get-ChildItem -LiteralPath $dir.FullName -Force -ErrorAction SilentlyContinue | Select-Object -First 1)) {
+                Remove-Item -LiteralPath $dir.FullName -Force -ErrorAction SilentlyContinue
             }
-    } catch {
-        $result.Errors.Add("Directorios: $($_.Exception.Message)")
+        } catch {
+            $result.Errors.Add("Directorio '$($dir.FullName)': $($_.Exception.Message)")
+        }
     }
 
     foreach ($errorDetail in $result.Errors) { Write-Log -LogLevel WARN -Message "LIMPIEZA: $errorDetail" }
@@ -177,6 +205,11 @@ function Show-CleaningMenu {
     $grid.MultiSelect = $false
     $grid.AutoSizeColumnsMode = "Fill"
 
+    try {
+        $dbProp = $grid.GetType().GetProperty("DoubleBuffered", [System.Reflection.BindingFlags]::Instance -bor [System.Reflection.BindingFlags]::NonPublic)
+        if ($dbProp) { $dbProp.SetValue($grid, $true, $null) }
+    } catch {}
+
     # Estilos
     $defaultStyle = New-Object System.Windows.Forms.DataGridViewCellStyle
     $defaultStyle.BackColor = [System.Drawing.Color]::FromArgb(45, 45, 48)
@@ -234,7 +267,9 @@ function Show-CleaningMenu {
     # --- 6. BARRA DE PROGRESO Y ESTADO ---
     $progressBar = New-Object System.Windows.Forms.ProgressBar
     $progressBar.Location = New-Object System.Drawing.Point(20, 440)
-    $progressBar.Size = New-Object System.Drawing.Size(840, 20)
+    $progressBar.Size = New-Object System.Drawing.Size(840, 14)
+    $progressBar.Style = "Continuous"
+    $progressBar.Visible = $false
     $form.Controls.Add($progressBar)
 
     $lblStatus = New-Object System.Windows.Forms.Label
@@ -265,32 +300,76 @@ function Show-CleaningMenu {
     # --- LOGICA: SCAN ---
     $btnScan.Add_Click({
         $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
-        $lblStatus.Text = "Calculando tamanos... esto puede tardar un momento."
+        $btnScan.Enabled = $false
+        $btnClean.Enabled = $false
+        $progressBar.Style = "Continuous"
+        $progressBar.Value = 0
+        $progressBar.Maximum = 3
+        $progressBar.Visible = $true
+        $lblStatus.ForeColor = [System.Drawing.Color]::Yellow
+        $lblStatus.Text = "Calculando archivos temporales (1/3)..."
+        $form.Refresh()
         [System.Windows.Forms.Application]::DoEvents()
 
+        $shell = $null
         try {
             $sizeTemp = Get-CleanableSize -Paths $tempPaths
             $grid.Rows[0].Cells["Size"].Value = "$([math]::Round($sizeTemp / 1MB, 2)) MB"
+            $progressBar.Value = 1
+            $lblStatus.Text = "Calculando caches del sistema (2/3)..."
+            $form.Refresh()
+            [System.Windows.Forms.Application]::DoEvents()
 
             $sizeCache = Get-CleanableSize -Paths $cachePaths
             $grid.Rows[1].Cells["Size"].Value = "$([math]::Round($sizeCache / 1MB, 2)) MB"
+            $progressBar.Value = 2
+            $lblStatus.Text = "Calculando Papelera de Reciclaje (3/3)..."
+            $form.Refresh()
+            [System.Windows.Forms.Application]::DoEvents()
 
-            $sizeBin = 0
+            [long]$sizeBin = 0
             $shell = New-Object -ComObject Shell.Application
             $binItems = $shell.NameSpace(0x0a).Items()
-            foreach ($item in $binItems) { $sizeBin += [long]$item.Size }
+            foreach ($item in $binItems) {
+                if ($item.IsFolder -and (Test-Path -LiteralPath $item.Path -PathType Container)) {
+                    $sizeBin += Get-CleanableSize -Paths @($item.Path)
+                } else {
+                    try { $sizeBin += [long]$item.Size } catch {}
+                }
+            }
             $grid.Rows[2].Cells["Size"].Value = "$([math]::Round($sizeBin / 1MB, 2)) MB"
+            $progressBar.Value = 3
             $lblStatus.Text = "Analisis completado."
+            $lblStatus.ForeColor = [System.Drawing.Color]::LightGreen
         } catch {
             $lblStatus.Text = "Analisis parcial: $($_.Exception.Message)"
+            $lblStatus.ForeColor = [System.Drawing.Color]::Orange
             Write-Log -LogLevel WARN -Message "LIMPIEZA: Analisis parcial: $($_.Exception.Message)"
         } finally {
+            if ($shell) { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($shell) }
+            $progressBar.Visible = $false
+            $progressBar.Value = 0
+            $btnScan.Enabled = $true
+            $btnClean.Enabled = $true
             $form.Cursor = [System.Windows.Forms.Cursors]::Default
+        }
+    })
+
+    $grid.Add_KeyDown({
+        param($sender, $e)
+        if ($e.KeyCode -eq 'Space') {
+            $e.SuppressKeyPress = $true
+            foreach ($row in $sender.SelectedRows) {
+                if (-not $row.Cells["Check"].ReadOnly) {
+                    $row.Cells["Check"].Value = -not ($row.Cells["Check"].Value)
+                }
+            }
         }
     })
 
     # --- LOGICA: CLEAN ---
     $btnClean.Add_Click({
+        $grid.EndEdit()
         # Identificar qué se va a limpiar
         $tasks = @()
         foreach ($row in $grid.Rows) {
@@ -300,13 +379,13 @@ function Show-CleaningMenu {
         }
 
         if ($tasks.Count -eq 0) {
-            [System.Windows.Forms.MessageBox]::Show("Selecciona al menos una categoria.", "Aviso", 0, 48)
+            [System.Windows.Forms.MessageBox]::Show("Selecciona al menos una categoria.", "Aviso", 0, 48) | Out-Null
             return
         }
 
         # Advertencia especial para DEEP CLEAN
         if ($tasks -contains "DEEP") {
-            $warn = "Has seleccionado 'Limpieza Profunda'.\n\n- Se ejecutaran DISM y CleanMgr, que pueden retirar instalaciones anteriores.\n- No se forzaran permisos ni se borrara Windows.old manualmente.\n- El proceso puede tardar mucho.\n\nDeseas continuar?"
+            $warn = "Has seleccionado 'Limpieza Profunda'.`n`n- Se ejecutaran DISM y CleanMgr, que pueden retirar instalaciones anteriores.`n- No se forzaran permisos ni se borrara Windows.old manualmente.`n- El proceso puede tardar mucho.`n`nDeseas continuar?"
             if ([System.Windows.Forms.MessageBox]::Show($warn, "Advertencia Critica", 4, 48) -ne 'Yes') { return }
         }
 
@@ -314,11 +393,14 @@ function Show-CleaningMenu {
         if ([System.Windows.Forms.MessageBox]::Show("Iniciar proceso de limpieza?", "Confirmar", 4, 32) -ne 'Yes') { return }
 
         $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+        $btnScan.Enabled = $false
         $btnClean.Enabled = $false
+        $progressBar.Style = "Continuous"
         $progressBar.Value = 0
-        $totalSteps = $tasks.Count + 1 # +1 por el cierre final
+        $progressBar.Maximum = [Math]::Max(1, $tasks.Count)
+        $progressBar.Visible = $true
         $currentStep = 0
-        $totalFreed = 0
+        [long]$totalFreed = 0
         $cleanErrors = 0
         $journal = New-AegisOperationJournal -Module 'Limpieza' -Action 'Clean' -Targets $tasks -Metadata @{ CloseBrowsers=[bool]$chkForce.Checked }
         $operationResults = [System.Collections.Generic.List[object]]::new()
@@ -328,7 +410,10 @@ function Show-CleaningMenu {
         if ($tasks -contains "TEMP" -or $tasks -contains "CACHE") {
             if ($chkForce.Checked) {
                 $lblStatus.Text = "Solicitando el cierre de navegadores..."
-                $browserProcesses = @(Get-Process -Name @('chrome','firefox','msedge') -ErrorAction SilentlyContinue)
+                $lblStatus.ForeColor = [System.Drawing.Color]::Yellow
+                $form.Refresh()
+                [System.Windows.Forms.Application]::DoEvents()
+                $browserProcesses = @(Get-Process -Name @('chrome','firefox','msedge','brave','opera') -ErrorAction SilentlyContinue)
                 foreach ($browserProcess in $browserProcesses) { try { [void]$browserProcess.CloseMainWindow() } catch {} }
                 if ($browserProcesses.Count -gt 0) { Start-Sleep -Seconds 3 }
                 foreach ($browserProcess in $browserProcesses) {
@@ -344,16 +429,13 @@ function Show-CleaningMenu {
 
         # Bucle de tareas
         foreach ($type in $tasks) {
-            $currentStep++
-            $progressVal = [int](($currentStep / $totalSteps) * 100)
-            $progressBar.Value = $progressVal
-            
+            try {
             switch ($type) {
                 "TEMP" {
                     $lblStatus.Text = "Limpiando archivos temporales..."
                     [System.Windows.Forms.Application]::DoEvents()
                     foreach ($path in $tempPaths) {
-                        if (Test-Path $path) { 
+                        if (Test-Path -LiteralPath $path) {
                             $cleanResult = Remove-FilesSafely -Path $path
                             $totalFreed += [long]$cleanResult.FreedBytes
                             $cleanErrors += [int]$cleanResult.Failed
@@ -365,12 +447,11 @@ function Show-CleaningMenu {
                     $lblStatus.Text = "Limpiando caches y reiniciando Explorer..."
                     [System.Windows.Forms.Application]::DoEvents()
                     
-                    # Matar Explorer para limpiar miniaturas
                     Stop-Process -Name "explorer" -Force -ErrorAction SilentlyContinue
-                    Sleep -Milliseconds 500
+                    Start-Sleep -Milliseconds 500
                     
                     foreach ($path in $cachePaths) {
-                        if (Test-Path $path) { 
+                        if (Test-Path -LiteralPath $path) {
                             $cleanResult = Remove-FilesSafely -Path $path
                             $totalFreed += [long]$cleanResult.FreedBytes
                             $cleanErrors += [int]$cleanResult.Failed
@@ -379,32 +460,44 @@ function Show-CleaningMenu {
                     }
                     
                     # Miniaturas
-                    try {
-                        $thumb = "$env:LOCALAPPDATA\Microsoft\Windows\Explorer"
-                        if (Test-Path "$thumb\thumbcache_*.db") {
-                            Remove-Item "$thumb\thumbcache_*.db" -Force -ErrorAction SilentlyContinue
+                    $thumb = "$env:LOCALAPPDATA\Microsoft\Windows\Explorer"
+                    if (Test-Path -LiteralPath $thumb -PathType Container) {
+                        foreach ($thumbFile in @(Get-ChildItem -LiteralPath $thumb -Filter "thumbcache_*.db" -File -ErrorAction SilentlyContinue)) {
+                            try {
+                                $len = [long]$thumbFile.Length
+                                Remove-Item -LiteralPath $thumbFile.FullName -Force -ErrorAction Stop
+                                $totalFreed += $len
+                            } catch {
+                                Write-Log -LogLevel WARN -Message "LIMPIEZA: Miniatura en uso '$($thumbFile.Name)': $($_.Exception.Message)"
+                            }
                         }
-                    } catch {
-                        $cleanErrors++
-                        Write-Log -LogLevel WARN -Message "LIMPIEZA: No se pudo limpiar completamente la cache de miniaturas: $($_.Exception.Message)"
                     }
                     
-                    # Reiniciar Explorer inmediatamente
-                    Start-Process "explorer.exe"
+                    if (-not (Get-Process -Name explorer -ErrorAction SilentlyContinue)) {
+                        Start-Process "explorer.exe"
+                    }
                 }
                 "BIN" {
                     $lblStatus.Text = "Vaciando Papelera de Reciclaje..."
                     [System.Windows.Forms.Application]::DoEvents()
+                    $shellBin = $null
                     try {
-                        # Calculamos tamaño antes de borrar para sumar al total
-                        $shell = New-Object -ComObject Shell.Application
-                        $items = $shell.NameSpace(0x0a).Items()
-                        foreach ($i in $items) { try { $totalFreed += [long]$i.Size } catch {} }
+                        $shellBin = New-Object -ComObject Shell.Application
+                        $items = $shellBin.NameSpace(0x0a).Items()
+                        foreach ($i in $items) {
+                            if ($i.IsFolder -and (Test-Path -LiteralPath $i.Path -PathType Container)) {
+                                $totalFreed += Get-CleanableSize -Paths @($i.Path)
+                            } else {
+                                try { $totalFreed += [long]$i.Size } catch {}
+                            }
+                        }
                         
                         Clear-RecycleBin -Force -Confirm:$false -ErrorAction Stop
                     } catch {
                         $cleanErrors++
                         Write-Log -LogLevel WARN -Message "LIMPIEZA: No se pudo vaciar completamente la papelera: $($_.Exception.Message)"
+                    } finally {
+                        if ($shellBin) { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($shellBin) }
                     }
                 }
                 "DEEP" {
@@ -414,12 +507,12 @@ function Show-CleaningMenu {
                     
                     $stateFlagsBackup = [System.Collections.Generic.List[object]]::new()
                     try {
-                        # 1. DISM (Oculto, espera simple)
                         $dismResult = Invoke-AegisNativeProcess -FilePath 'dism.exe' -ArgumentList @('/Online','/Cleanup-Image','/StartComponentCleanup','/NoRestart') -TimeoutSeconds 7200
                         $operationResults.Add([PSCustomObject]@{ Step='DISM StartComponentCleanup'; Success=$true; ExitCode=$dismResult.ExitCode })
                         
-                        # 2. Configurar Registro (Sageset dinamico)
-                        $handlers = @("Temporary Files", "Recycle Bin", "Update Cleanup", "Windows Upgrade Log Files", "Previous Installations")
+                        # No incluir Recycle Bin salvo que el usuario haya marcado la Papelera explicitamente
+                        $handlers = @("Temporary Files", "Update Cleanup", "Windows Upgrade Log Files", "Previous Installations")
+                        if ($tasks -contains "BIN") { $handlers += "Recycle Bin" }
                         foreach ($h in $handlers) {
                             $reg = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\VolumeCaches\$h"
                             if (Test-Path $reg) {
@@ -431,7 +524,6 @@ function Show-CleaningMenu {
                             }
                         }
                         
-                        # 3. Ejecutar CleanMgr solo cuando exista en esta compilacion.
                         if (Test-AegisCapability -Command 'cleanmgr.exe') {
                             $cleanMgrResult = Invoke-AegisNativeProcess -FilePath 'cleanmgr.exe' -ArgumentList @('/sagerun:99') -TimeoutSeconds 7200
                             $operationResults.Add([PSCustomObject]@{ Step='CleanMgr'; Success=$true; ExitCode=$cleanMgrResult.ExitCode })
@@ -439,7 +531,6 @@ function Show-CleaningMenu {
                             Write-Log -LogLevel WARN -Message 'LIMPIEZA: CleanMgr no esta disponible; se completo solamente DISM.'
                         }
                         
-                        # Windows.old solo se elimina por mecanismos soportados.
                         $winOldPath = "$env:SystemDrive\Windows.old"
                         if (Test-Path -LiteralPath $winOldPath) {
                             Write-Log -LogLevel WARN -Message "LIMPIEZA: Windows.old permanece tras DISM/CleanMgr; no se forzo su eliminacion."
@@ -465,6 +556,12 @@ function Show-CleaningMenu {
                     }
                 }
             }
+            } finally {
+                $currentStep++
+                $progressBar.Value = [Math]::Min($currentStep, $progressBar.Maximum)
+                $form.Refresh()
+                [System.Windows.Forms.Application]::DoEvents()
+            }
         }
         Complete-AegisOperationJournal -Journal $journal -Status $(if ($cleanErrors -eq 0) { 'Completed' } else { 'Partial' }) -Results @($operationResults) | Out-Null
         } catch {
@@ -472,21 +569,25 @@ function Show-CleaningMenu {
             Write-Log -LogLevel ERROR -Message "LIMPIEZA: Fallo no controlado: $($_.Exception.Message)"
             Complete-AegisOperationJournal -Journal $journal -Status Failed -Results @($_.Exception.Message) | Out-Null
         } finally {
-            if ((Get-Process -Name explorer -ErrorAction SilentlyContinue) -eq $null) {
+            if (-not (Get-Process -Name explorer -ErrorAction SilentlyContinue)) {
                 Start-Process "explorer.exe" -ErrorAction SilentlyContinue
             }
+            $progressBar.Visible = $false
+            $progressBar.Value = 0
             $form.Cursor = [System.Windows.Forms.Cursors]::Default
+            $btnScan.Enabled = $true
             $btnClean.Enabled = $true
         }
 
-        $progressBar.Value = 100
         $freedMB = [math]::Round($totalFreed / 1MB, 2)
         $lblStatus.Text = "Limpieza finalizada."
+        $lblStatus.ForeColor = [System.Drawing.Color]::LightGreen
         $msg = "Proceso terminado. Errores: $cleanErrors."
         if ($totalFreed -gt 0) { $msg += "`n`nEspacio recuperado aprox: $freedMB MB" }
-        [System.Windows.Forms.MessageBox]::Show($msg, "Resultado", 0, $(if ($cleanErrors -eq 0) { 64 } else { 48 }))
+        [System.Windows.Forms.MessageBox]::Show($msg, "Resultado", 0, $(if ($cleanErrors -eq 0) { 64 } else { 48 })) | Out-Null
     })
 
+    Set-AegisWindowTheme -Form $form
     $form.ShowDialog() | Out-Null
     $form.Dispose()
 }
@@ -497,9 +598,7 @@ function Clean-BrowserCaches {
 
     Write-Log -LogLevel INFO -Message "MANTENIMIENTO: Inicio de limpieza robusta de navegadores."
     Clear-Host
-    Write-Host "=======================================================" -ForegroundColor Cyan
-    Write-Host "            Limpieza Profunda de Navegadores           " -ForegroundColor Cyan
-    Write-Host "=======================================================" -ForegroundColor Cyan
+    Write-AegisMenuHeading -Title 'Limpiar cachés de navegadores' -Parent 'Mantenimiento y limpieza'
     Write-Host ""
     Write-Host "   [!] ADVERTENCIA: Se solicitara cerrar los navegadores y solo se forzara si no responden." -ForegroundColor Yellow
     Write-Host "   [i] Se verificara que los archivos no esten bloqueados." -ForegroundColor Gray
@@ -510,12 +609,17 @@ function Clean-BrowserCaches {
     # Definición expandida de objetivos
     $browsers = @(
         @{ Name="Google Chrome"; Process="chrome"; Path="$env:LOCALAPPDATA\Google\Chrome\User Data\*\Cache*" },
+        @{ Name="Google Chrome (Code Cache)"; Process="chrome"; Path="$env:LOCALAPPDATA\Google\Chrome\User Data\*\Code Cache" },
         @{ Name="Google Chrome (GPU)"; Process="chrome"; Path="$env:LOCALAPPDATA\Google\Chrome\User Data\*\GPUCache*" },
         @{ Name="Microsoft Edge"; Process="msedge"; Path="$env:LOCALAPPDATA\Microsoft\Edge\User Data\*\Cache*" },
+        @{ Name="Microsoft Edge (Code Cache)"; Process="msedge"; Path="$env:LOCALAPPDATA\Microsoft\Edge\User Data\*\Code Cache" },
         @{ Name="Microsoft Edge (GPU)"; Process="msedge"; Path="$env:LOCALAPPDATA\Microsoft\Edge\User Data\*\GPUCache*" },
         @{ Name="Brave Browser"; Process="brave"; Path="$env:LOCALAPPDATA\BraveSoftware\Brave-Browser\User Data\*\Cache*" },
+        @{ Name="Brave Browser (Code Cache)"; Process="brave"; Path="$env:LOCALAPPDATA\BraveSoftware\Brave-Browser\User Data\*\Code Cache" },
         @{ Name="Opera Stable"; Process="opera"; Path="$env:LOCALAPPDATA\Opera Software\Opera Stable\Cache*" },
-        @{ Name="Opera GX"; Process="opera_gx"; Path="$env:LOCALAPPDATA\Opera Software\Opera GX Stable\Cache*" },
+        @{ Name="Opera Stable (Default)"; Process="opera"; Path="$env:LOCALAPPDATA\Opera Software\Opera Stable\Default\Cache*" },
+        @{ Name="Opera GX"; Process="opera"; Path="$env:LOCALAPPDATA\Opera Software\Opera GX Stable\Cache*" },
+        @{ Name="Opera GX (Default)"; Process="opera"; Path="$env:LOCALAPPDATA\Opera Software\Opera GX Stable\Default\Cache*" },
         @{ Name="Mozilla Firefox"; Process="firefox"; Path="$env:LOCALAPPDATA\Mozilla\Firefox\Profiles\*\cache2*" }
     )
 

@@ -1,4 +1,4 @@
-# =================================================================
+﻿# =================================================================
 #  Modulo-Red
 #
 #  CONTENIDO   : Show-NetworkDiagnosticsMenu
@@ -109,7 +109,7 @@ function Show-NetworkDiagnosticsMenu {
     $grpDiag.Controls.Add($btnIpConfig)
 
     $btnTrace = New-Object System.Windows.Forms.Button
-    $btnTrace.Text = "Trazar Ruta (Tracert Google)"
+    $btnTrace.Text = "Trazar Ruta (Tracert 1.1.1.1)"
     $btnTrace.Location = New-Object System.Drawing.Point(15, 115)
     $btnTrace.Size = New-Object System.Drawing.Size(240, 30)
     $btnTrace.BackColor = [System.Drawing.Color]::FromArgb(60, 60, 60)
@@ -198,13 +198,30 @@ function Show-NetworkDiagnosticsMenu {
     $btnClearLog.ForeColor = [System.Drawing.Color]::White
     $pnlLeft.Controls.Add($btnClearLog)
 
+    $lblNetStatus = New-Object System.Windows.Forms.Label
+    $lblNetStatus.Text = "Listo."
+    $lblNetStatus.Location = New-Object System.Drawing.Point(10, 610)
+    $lblNetStatus.Size = New-Object System.Drawing.Size(270, 18)
+    $lblNetStatus.ForeColor = [System.Drawing.Color]::Yellow
+    $pnlLeft.Controls.Add($lblNetStatus)
+
+    $progressBar = New-Object System.Windows.Forms.ProgressBar
+    $progressBar.Location = New-Object System.Drawing.Point(10, 632)
+    $progressBar.Size = New-Object System.Drawing.Size(270, 14)
+    $progressBar.Style = "Continuous"
+    $progressBar.Visible = $false
+    $pnlLeft.Controls.Add($progressBar)
+
     # --- 3. CONSOLA VIRTUAL (OUTPUT) ---
+    $fontConsoleRegular = New-Object System.Drawing.Font("Consolas", 10, [System.Drawing.FontStyle]::Regular)
+    $fontConsoleBold = New-Object System.Drawing.Font("Consolas", 10, [System.Drawing.FontStyle]::Bold)
+
     $consoleBox = New-Object System.Windows.Forms.RichTextBox
     $consoleBox.Location = New-Object System.Drawing.Point(310, 10)
     $consoleBox.Size = New-Object System.Drawing.Size(660, 660)
     $consoleBox.BackColor = [System.Drawing.Color]::FromArgb(10, 10, 15)
     $consoleBox.ForeColor = [System.Drawing.Color]::LightGreen
-    $consoleBox.Font = New-Object System.Drawing.Font("Consolas", 10)
+    $consoleBox.Font = $fontConsoleRegular
     $consoleBox.ReadOnly = $true
     $consoleBox.ScrollBars = "Vertical"
     $form.Controls.Add($consoleBox)
@@ -214,6 +231,25 @@ function Show-NetworkDiagnosticsMenu {
     $tt.SetToolTip($btnSmartDiag, "Ejecuta una bateria de pruebas: Ping a Gateway, Ping a Internet, Resolucion DNS y Latencia.")
     $tt.SetToolTip($btnReset, "Restablece la pila TCP/IP y Winsock a valores de fabrica. Requiere reinicio.")
 
+    # --- HELPER TCP RAPIDO CON TIMEOUT ACOTADO ---
+    $TestTcpFast = {
+        param([string]$HostName, [int]$Port = 443, [int]$TimeoutMs = 2000)
+        $client = $null
+        try {
+            $client = New-Object System.Net.Sockets.TcpClient
+            $iar = $client.BeginConnect($HostName, $Port, $null, $null)
+            if (-not $iar.AsyncWaitHandle.WaitOne($TimeoutMs, $false)) {
+                return $false
+            }
+            $client.EndConnect($iar)
+            return $client.Connected
+        } catch {
+            return $false
+        } finally {
+            if ($client) { try { $client.Close() } catch { }; try { $client.Dispose() } catch { } }
+        }
+    }
+
     # --- FUNCIONES DE LOGGING ---
     $LogToBox = {
         param($Msg, $Color = "LightGreen", $IsHeader = $false, $IsBold = $false)
@@ -221,9 +257,7 @@ function Show-NetworkDiagnosticsMenu {
         $consoleBox.SelectionStart = $consoleBox.TextLength
         $consoleBox.SelectionLength = 0
         $consoleBox.SelectionColor = [System.Drawing.Color]::FromName($Color)
-        
-        if ($IsBold) { $consoleBox.SelectionFont = New-Object System.Drawing.Font($consoleBox.Font, [System.Drawing.FontStyle]::Bold) }
-        else { $consoleBox.SelectionFont = New-Object System.Drawing.Font($consoleBox.Font, [System.Drawing.FontStyle]::Regular) }
+        $consoleBox.SelectionFont = if ($IsBold) { $fontConsoleBold } else { $fontConsoleRegular }
         
         $timestamp = Get-Date -Format "HH:mm:ss"
         
@@ -244,11 +278,21 @@ function Show-NetworkDiagnosticsMenu {
         
         if ($ClearConsole) { $consoleBox.Clear() }
         $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+        $pnlLeft.Enabled = $false
+        $lblNetStatus.Text = "Ejecutando: $Title..."
+        $lblNetStatus.ForeColor = [System.Drawing.Color]::Cyan
+        $progressBar.Style = "Marquee"
+        $progressBar.MarqueeAnimationSpeed = 30
+        $progressBar.Visible = $true
         & $LogToBox -Msg "EJECUTANDO: $Title" -IsHeader $true -Color "Cyan"
+        $form.Refresh()
+        [System.Windows.Forms.Application]::DoEvents()
+        $succeeded = $false
         try {
             $nativeResult = Invoke-AegisNativeProcess -FilePath $Exe -ArgumentList $ArgumentList -TimeoutSeconds $TimeoutSeconds -NoThrow
             $stdout = $nativeResult.StdOut
             $err = $nativeResult.StdErr
+            $succeeded = [bool]$nativeResult.Succeeded
 
             foreach ($line in @($stdout -split "`r?`n")) {
                 if ([string]::IsNullOrWhiteSpace($line)) { continue }
@@ -258,6 +302,8 @@ function Show-NetworkDiagnosticsMenu {
                 elseif ($line -match "tracing|trazando|haciendo ping") { $c = "Yellow" }
                 if ($line -match "IPv4") { $c = "Cyan" }
                 $consoleBox.SelectionStart = $consoleBox.TextLength
+                $consoleBox.SelectionLength = 0
+                $consoleBox.SelectionFont = $fontConsoleRegular
                 $consoleBox.SelectionColor = [System.Drawing.Color]::FromName($c)
                 $consoleBox.AppendText("$line`r`n")
             }
@@ -270,7 +316,6 @@ function Show-NetworkDiagnosticsMenu {
                     
                     # Ignorar la advertencia común de nslookup en múltiples idiomas
                     if ($errLine -notmatch "Non-authoritative|autoritativa") { 
-                        # Imprimimos el error nativo directamente, sin el prefijo "STDERR: "
                         & $LogToBox -Msg $errLine.Trim() -Color "Salmon"
                     }
                 }
@@ -280,119 +325,180 @@ function Show-NetworkDiagnosticsMenu {
                 & $LogToBox -Msg "El proceso no termino correctamente: $detail" -Color "Salmon"
             }
         } catch {
+            $succeeded = $false
             & $LogToBox -Msg "Error critico al ejecutar proceso: $_" -Color "Red"
         } finally {
+            $progressBar.Visible = $false
+            $progressBar.Style = "Continuous"
+            $progressBar.Value = 0
+            $pnlLeft.Enabled = $true
+            $lblNetStatus.Text = if ($succeeded) { "Completado." } else { "Finalizado con errores." }
+            $lblNetStatus.ForeColor = if ($succeeded) { [System.Drawing.Color]::LightGreen } else { [System.Drawing.Color]::Orange }
             $form.Cursor = [System.Windows.Forms.Cursors]::Default
         }
         & $LogToBox -Msg "Fin del proceso." -Color "Gray"
+        return $succeeded
     }
 
     # --- FUNCION: DIAGNOSTICO POR CAPAS ---
     $RunSmartDiag = {
         $consoleBox.Clear()
         $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
-        & $LogToBox -Msg "INICIANDO DIAGNOSTICO INTELIGENTE" -IsHeader $true -Color "Cyan"
-        
-        $success = $true
-        $activeAdapters = @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object Status -eq 'Up')
-        & $LogToBox -Msg "PASO 1: Adaptador y enlace..." -Color "Yellow" -IsBold $true
-        if ($activeAdapters.Count -eq 0) {
-            & $LogToBox -Msg "   [FALLO] No hay adaptadores de red activos." -Color "Red"
-            $success = $false
-        } else {
-            & $LogToBox -Msg "   [OK] Adaptadores activos: $($activeAdapters.Name -join ', ')" -Color "LightGreen"
-        }
-
-        # 2. Ruta y gateway. ICMP es informativo, no decide por si solo.
-        & $LogToBox -Msg "`r`nPASO 2: Ruta predeterminada y puerta de enlace..." -Color "Yellow" -IsBold $true
-        $gateway = Get-NetRoute -DestinationPrefix "0.0.0.0/0" -ErrorAction SilentlyContinue |
-            Where-Object { $_.NextHop -and $_.NextHop -ne '0.0.0.0' } |
-            Sort-Object RouteMetric, InterfaceMetric |
-            Select-Object -First 1 -ExpandProperty NextHop
-        if ($gateway) {
-            try {
-                $pingSender = New-Object System.Net.NetworkInformation.Ping
-                $reply = $pingSender.Send($gateway, 1000)
-                if ($reply.Status -eq 'Success') {
-                    & $LogToBox -Msg "   [OK] Router accesible en $gateway (Latencia: $($reply.RoundtripTime) ms)" -Color "LightGreen"
-                } else {
-                    & $LogToBox -Msg "   [AVISO] El gateway $gateway no responde ICMP; puede estar bloqueado." -Color "Orange"
-                }
-            } catch {
-                & $LogToBox -Msg "   [AVISO] No se pudo probar ICMP al gateway." -Color "Orange"
+        $pnlLeft.Enabled = $false
+        $progressBar.Style = "Continuous"
+        $progressBar.Value = 0
+        $progressBar.Maximum = 5
+        $progressBar.Visible = $true
+        try {
+            $lblNetStatus.Text = "Paso 1/5: Adaptadores..."
+            $lblNetStatus.ForeColor = [System.Drawing.Color]::Cyan
+            & $LogToBox -Msg "INICIANDO DIAGNOSTICO INTELIGENTE" -IsHeader $true -Color "Cyan"
+            $form.Refresh()
+            [System.Windows.Forms.Application]::DoEvents()
+            
+            $success = $true
+            $activeAdapters = @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object Status -eq 'Up')
+            & $LogToBox -Msg "PASO 1: Adaptador y enlace..." -Color "Yellow" -IsBold $true
+            if ($activeAdapters.Count -eq 0) {
+                & $LogToBox -Msg "   [FALLO] No hay adaptadores de red activos." -Color "Red"
+                $success = $false
+            } else {
+                & $LogToBox -Msg "   [OK] Adaptadores activos: $($activeAdapters.Name -join ', ')" -Color "LightGreen"
             }
-        } else {
-            & $LogToBox -Msg "   [FALLO] No se detecta Puerta de Enlace. Estas conectado?" -Color "Red"
-            $success = $false
+            $progressBar.Value = 1
+            $lblNetStatus.Text = "Paso 2/5: Puerta de enlace..."
+            $form.Refresh()
+            [System.Windows.Forms.Application]::DoEvents()
+
+            # 2. Ruta y gateway. ICMP es informativo, no decide por si solo.
+            & $LogToBox -Msg "`r`nPASO 2: Ruta predeterminada y puerta de enlace..." -Color "Yellow" -IsBold $true
+            $gateway = Get-NetRoute -DestinationPrefix "0.0.0.0/0" -ErrorAction SilentlyContinue |
+                Where-Object { $_.NextHop -and $_.NextHop -ne '0.0.0.0' } |
+                Sort-Object RouteMetric, InterfaceMetric |
+                Select-Object -First 1 -ExpandProperty NextHop
+            if ($gateway) {
+                $pingSender = $null
+                try {
+                    $pingSender = New-Object System.Net.NetworkInformation.Ping
+                    $reply = $pingSender.Send($gateway, 1000)
+                    if ($reply.Status -eq 'Success') {
+                        & $LogToBox -Msg "   [OK] Router accesible en $gateway (Latencia: $($reply.RoundtripTime) ms)" -Color "LightGreen"
+                    } else {
+                        & $LogToBox -Msg "   [AVISO] El gateway $gateway no responde ICMP; puede estar bloqueado." -Color "Orange"
+                    }
+                } catch {
+                    & $LogToBox -Msg "   [AVISO] No se pudo probar ICMP al gateway." -Color "Orange"
+                } finally {
+                    if ($pingSender) { $pingSender.Dispose() }
+                }
+            } else {
+                & $LogToBox -Msg "   [FALLO] No se detecta Puerta de Enlace. Estas conectado?" -Color "Red"
+                $success = $false
+            }
+            $progressBar.Value = 2
+            $lblNetStatus.Text = "Paso 3/5: Resolucion DNS..."
+            $form.Refresh()
+            [System.Windows.Forms.Application]::DoEvents()
+
+            # 3. DNS
+            & $LogToBox -Msg "`r`nPASO 3: Resolucion DNS..." -Color "Yellow" -IsBold $true
+            try {
+                $dns = [System.Net.Dns]::GetHostAddresses('www.microsoft.com')
+                if (-not $dns) { throw 'Sin respuestas DNS.' }
+                & $LogToBox -Msg "   [OK] DNS resolvio www.microsoft.com ($($dns[0].IPAddressToString))." -Color "LightGreen"
+            } catch {
+                & $LogToBox -Msg "   [FALLO] No se pudo resolver un nombre publico." -Color "Red"
+                $success = $false
+            }
+            $progressBar.Value = 3
+            $lblNetStatus.Text = "Paso 4/5: Salida TCP/HTTPS..."
+            $form.Refresh()
+            [System.Windows.Forms.Application]::DoEvents()
+
+            # 4. TCP 443 confirma salida aunque ICMP este bloqueado.
+            & $LogToBox -Msg "`r`nPASO 4: Salida TCP/HTTPS..." -Color "Yellow" -IsBold $true
+            if (& $TestTcpFast -HostName 'www.microsoft.com' -Port 443 -TimeoutMs 3000) {
+                & $LogToBox -Msg "   [OK] Conexion TCP 443 disponible." -Color "LightGreen"
+            } else {
+                & $LogToBox -Msg "   [FALLO] No se pudo establecer HTTPS; revisa firewall, proxy, VPN o ISP." -Color "Red"
+                $success = $false
+            }
+            $progressBar.Value = 4
+            $lblNetStatus.Text = "Paso 5/5: Contexto de red..."
+            $form.Refresh()
+            [System.Windows.Forms.Application]::DoEvents()
+
+            $ipv6Default = Get-NetRoute -AddressFamily IPv6 -DestinationPrefix '::/0' -ErrorAction SilentlyContinue | Select-Object -First 1
+            $vpnAdapters = @($activeAdapters | Where-Object { $_.InterfaceDescription -match 'VPN|TAP|TUN|WireGuard|Virtual' })
+            $proxy = try { (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction Stop).ProxyEnable } catch { 0 }
+            & $LogToBox -Msg "`r`nCONTEXTO: IPv6=$(if($ipv6Default){'Disponible'}else{'Sin ruta'}); VPN=$($vpnAdapters.Count); Proxy=$(if($proxy){'Activo'}else{'Inactivo'})." -Color "Gray"
+            $progressBar.Value = 5
+
+            if ($success) {
+                & $LogToBox -Msg "`r`n[CONCLUSION] Tu red parece funcionar correctamente." -Color "Cyan" -IsBold $true
+            } else {
+                & $LogToBox -Msg "`r`n[CONCLUSION] Se detectaron problemas. Revisa los pasos en rojo." -Color "Salmon" -IsBold $true
+            }
+        } finally {
+            $progressBar.Visible = $false
+            $progressBar.Value = 0
+            $pnlLeft.Enabled = $true
+            $lblNetStatus.Text = "Diagnostico finalizado."
+            $lblNetStatus.ForeColor = [System.Drawing.Color]::LightGreen
+            $form.Cursor = [System.Windows.Forms.Cursors]::Default
         }
-
-        # 3. DNS
-        & $LogToBox -Msg "`r`nPASO 3: Resolucion DNS..." -Color "Yellow" -IsBold $true
-        try {
-            $dns = [System.Net.Dns]::GetHostAddresses('www.microsoft.com')
-            if (-not $dns) { throw 'Sin respuestas DNS.' }
-            & $LogToBox -Msg "   [OK] DNS resolvio www.microsoft.com ($($dns[0].IPAddressToString))." -Color "LightGreen"
-        } catch {
-            & $LogToBox -Msg "   [FALLO] No se pudo resolver un nombre publico." -Color "Red"
-            $success = $false
-        }
-
-        # 4. TCP 443 confirma salida aunque ICMP este bloqueado.
-        & $LogToBox -Msg "`r`nPASO 4: Salida TCP/HTTPS..." -Color "Yellow" -IsBold $true
-        try {
-            $tcpOk = Test-NetConnection -ComputerName 'www.microsoft.com' -Port 443 -InformationLevel Quiet -WarningAction SilentlyContinue
-            if (-not $tcpOk) { throw 'TCP 443 no disponible.' }
-            & $LogToBox -Msg "   [OK] Conexion TCP 443 disponible." -Color "LightGreen"
-        } catch {
-            & $LogToBox -Msg "   [FALLO] No se pudo establecer HTTPS; revisa firewall, proxy, VPN o ISP." -Color "Red"
-            $success = $false
-        }
-
-        $ipv6Default = Get-NetRoute -AddressFamily IPv6 -DestinationPrefix '::/0' -ErrorAction SilentlyContinue | Select-Object -First 1
-        $vpnAdapters = @($activeAdapters | Where-Object { $_.InterfaceDescription -match 'VPN|TAP|TUN|WireGuard|Virtual' })
-        $proxy = try { (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction Stop).ProxyEnable } catch { 0 }
-        & $LogToBox -Msg "`r`nCONTEXTO: IPv6=$(if($ipv6Default){'Disponible'}else{'Sin ruta'}); VPN=$($vpnAdapters.Count); Proxy=$(if($proxy){'Activo'}else{'Inactivo'})." -Color "Gray"
-
-        if ($success) {
-            & $LogToBox -Msg "`r`n[CONCLUSION] Tu red parece funcionar correctamente." -Color "Cyan" -IsBold $true
-        } else {
-            & $LogToBox -Msg "`r`n[CONCLUSION] Se detectaron problemas. Revisa los pasos en rojo." -Color "Salmon" -IsBold $true
-        }
-
-        $form.Cursor = [System.Windows.Forms.Cursors]::Default
     }
 
     # --- EVENTOS ---
     $btnSmartDiag.Add_Click({ & $RunSmartDiag })
-    $btnIpConfig.Add_Click({ & $RunAsyncProcess -Exe "ipconfig.exe" -ArgumentList @('/all') -Title "Configuracion IP" })
-    $btnTrace.Add_Click({ & $RunAsyncProcess -Exe "tracert.exe" -ArgumentList @('-d','1.1.1.1') -Title "Traza de Ruta" })
-    $btnNslookup.Add_Click({ & $RunAsyncProcess -Exe "nslookup.exe" -ArgumentList @('www.microsoft.com') -Title "Prueba DNS" })
-    $btnArp.Add_Click({ & $RunAsyncProcess -Exe "arp.exe" -ArgumentList @('-a') -Title "Tabla ARP" })
+    $btnIpConfig.Add_Click({ & $RunAsyncProcess -Exe "ipconfig.exe" -ArgumentList @('/all') -Title "Configuracion IP" | Out-Null })
+    $btnTrace.Add_Click({ & $RunAsyncProcess -Exe "tracert.exe" -ArgumentList @('-d','1.1.1.1') -Title "Traza de Ruta (1.1.1.1)" | Out-Null })
+    $btnNslookup.Add_Click({ & $RunAsyncProcess -Exe "nslookup.exe" -ArgumentList @('www.microsoft.com') -Title "Prueba DNS" | Out-Null })
+    $btnArp.Add_Click({ & $RunAsyncProcess -Exe "arp.exe" -ArgumentList @('-a') -Title "Tabla ARP" | Out-Null })
 
-    $btnFlush.Add_Click({ & $RunAsyncProcess -Exe "ipconfig.exe" -ArgumentList @('/flushdns') -Title "Limpieza de Cache DNS" })
+    $btnFlush.Add_Click({ & $RunAsyncProcess -Exe "ipconfig.exe" -ArgumentList @('/flushdns') -Title "Limpieza de Cache DNS" | Out-Null })
     $btnRenew.Add_Click({ 
         if ([System.Windows.Forms.MessageBox]::Show("Esto desconectara momentaneamente la red. Seguir?", "Confirmar", 'YesNo') -eq 'Yes') {
-            & $RunAsyncProcess -Exe "ipconfig.exe" -ArgumentList @('/release') -Title "Liberacion de IP"
-            & $RunAsyncProcess -Exe "ipconfig.exe" -ArgumentList @('/renew') -Title "Renovacion de IP" -ClearConsole $false
+            & $RunAsyncProcess -Exe "ipconfig.exe" -ArgumentList @('/release') -Title "Liberacion de IP" | Out-Null
+            & $RunAsyncProcess -Exe "ipconfig.exe" -ArgumentList @('/renew') -Title "Renovacion de IP" -ClearConsole $false | Out-Null
         }
     })
 
     $btnReset.Add_Click({
-        if ([System.Windows.Forms.MessageBox]::Show("ADVERTENCIA: Esto reiniciara Winsock y la pila TCP/IP.\nEs necesario REINICIAR el PC despues.\n\nContinuar?", "Reset Critico", 'YesNo', 'Warning') -eq 'Yes') {
-            $networkSnapshot = [ordered]@{
-                CreatedAt=(Get-Date).ToString('o')
-                IPConfiguration=@(Get-NetIPConfiguration -Detailed -ErrorAction SilentlyContinue)
-                Dns=@(Get-DnsClientServerAddress -ErrorAction SilentlyContinue)
-                Adapters=@(Get-NetAdapter -ErrorAction SilentlyContinue | Select-Object Name,InterfaceDescription,Status,MacAddress,LinkSpeed)
-                WinHttpProxy=(Invoke-AegisNativeProcess -FilePath 'netsh.exe' -ArgumentList @('winhttp','show','proxy') -TimeoutSeconds 30 -NoThrow).StdOut
+        if ([System.Windows.Forms.MessageBox]::Show("ADVERTENCIA: Esto reiniciara Winsock y la pila TCP/IP.`nEs necesario REINICIAR el PC despues.`n`nContinuar?", "Reset Critico", 'YesNo', 'Warning') -eq 'Yes') {
+            $journal = $null
+            try {
+                $networkSnapshot = [ordered]@{
+                    CreatedAt=(Get-Date).ToString('o')
+                    IPConfiguration=@(Get-NetIPConfiguration -Detailed -ErrorAction SilentlyContinue)
+                    Dns=@(Get-DnsClientServerAddress -ErrorAction SilentlyContinue)
+                    Adapters=@(Get-NetAdapter -ErrorAction SilentlyContinue | Select-Object Name,InterfaceDescription,Status,MacAddress,LinkSpeed)
+                    WinHttpProxy=(Invoke-AegisNativeProcess -FilePath 'netsh.exe' -ArgumentList @('winhttp','show','proxy') -TimeoutSeconds 30 -NoThrow).StdOut
+                }
+                $snapshotPath = Join-Path (Split-Path -Parent $PSScriptRoot) ("Backup\Network\NetworkBeforeReset_" + (Get-Date -Format 'yyyy-MM-dd_HH-mm-ss') + '.json')
+                Write-AegisJsonAtomic -InputObject $networkSnapshot -Path $snapshotPath -Depth 20
+                $journal = New-AegisOperationJournal -Module 'Red' -Action 'ResetNetwork' -Targets @('Winsock','TCP/IP') -Metadata @{ Snapshot=$snapshotPath }
+
+                $winsockOk = & $RunAsyncProcess -Exe "netsh.exe" -ArgumentList @('winsock','reset') -Title "Reset de Winsock"
+                $ipOk = & $RunAsyncProcess -Exe "netsh.exe" -ArgumentList @('int','ip','reset') -Title "Reset de TCP/IP" -ClearConsole $false
+
+                $status = if ($winsockOk -and $ipOk) { 'Completed' } elseif ($winsockOk -or $ipOk) { 'Partial' } else { 'Failed' }
+                $results = @(
+                    "Snapshot: $snapshotPath",
+                    "WinsockReset: $(if($winsockOk){'OK'}else{'Failed'})",
+                    "TcpIpReset: $(if($ipOk){'OK'}else{'Failed'})"
+                )
+                Complete-AegisOperationJournal -Journal $journal -Status $status -Results $results | Out-Null
+
+                if ($status -eq 'Completed') {
+                    [System.Windows.Forms.MessageBox]::Show("Reset completado correctamente. Por favor reinicia tu equipo.", "Informacion", 0, 64) | Out-Null
+                } else {
+                    [System.Windows.Forms.MessageBox]::Show("El reset finalizo con estado: $status. Revisa la consola de salida para detalles.", "Advertencia", 0, 48) | Out-Null
+                }
+            } catch {
+                if ($journal) { Complete-AegisOperationJournal -Journal $journal -Status Failed -Results @($_.Exception.Message) | Out-Null }
+                [System.Windows.Forms.MessageBox]::Show("No se pudo completar el reset de red:`n`n$($_.Exception.Message)", "Error", 0, 16) | Out-Null
             }
-            $snapshotPath = Join-Path (Split-Path -Parent $PSScriptRoot) ("Backup\Network\NetworkBeforeReset_" + (Get-Date -Format 'yyyy-MM-dd_HH-mm-ss') + '.json')
-            Write-AegisJsonAtomic -InputObject $networkSnapshot -Path $snapshotPath -Depth 20
-            $journal = New-AegisOperationJournal -Module 'Red' -Action 'ResetNetwork' -Targets @('Winsock','TCP/IP') -Metadata @{ Snapshot=$snapshotPath }
-            & $RunAsyncProcess -Exe "netsh.exe" -ArgumentList @('winsock','reset') -Title "Reset de Winsock"
-            & $RunAsyncProcess -Exe "netsh.exe" -ArgumentList @('int','ip','reset') -Title "Reset de TCP/IP" -ClearConsole $false
-            Complete-AegisOperationJournal -Journal $journal -Status Completed -Results @("Snapshot: $snapshotPath") | Out-Null
-            [System.Windows.Forms.MessageBox]::Show("Reset completado. Por favor reinicia tu equipo.", "Informacion", 0, 64)
         }
     })
 
@@ -402,9 +508,15 @@ function Show-NetworkDiagnosticsMenu {
         $sfd = New-Object System.Windows.Forms.SaveFileDialog
         $sfd.Filter = "Archivo de Texto (*.txt)|*.txt"
         $sfd.FileName = "Diagnostico_Red_$(Get-Date -Format 'yyyyMMdd_HHmm').txt"
-        if ($sfd.ShowDialog() -eq 'OK') {
-            $consoleBox.Text | Out-File $sfd.FileName -Encoding UTF8
-            [System.Windows.Forms.MessageBox]::Show("Log guardado.", "Exito", 0, 64)
+        try {
+            if ($sfd.ShowDialog() -eq 'OK') {
+                $consoleBox.Text | Out-File -LiteralPath $sfd.FileName -Encoding UTF8 -ErrorAction Stop
+                [System.Windows.Forms.MessageBox]::Show("Log guardado.", "Exito", 0, 64) | Out-Null
+            }
+        } catch {
+            [System.Windows.Forms.MessageBox]::Show("No se pudo guardar el log: $($_.Exception.Message)", "Error", 0, 16) | Out-Null
+        } finally {
+            $sfd.Dispose()
         }
     })
 
@@ -413,17 +525,23 @@ function Show-NetworkDiagnosticsMenu {
     $lblPublicIP.Add_Click({
         try {
             $lblPublicIP.Text = 'Consultando servicio externo...'
+            [System.Windows.Forms.Application]::DoEvents()
             $web = Invoke-RestMethod -Uri 'https://api.ipify.org?format=json' -TimeoutSec 5 -ErrorAction Stop
             $lblPublicIP.Text = "IP publica: $($web.ip)"
         } catch { $lblPublicIP.Text = 'IP publica: no disponible' }
     })
 
-    # Estado inicial local; la IP publica solo se consulta por decision del usuario.
+    # Estado inicial local rapido; la IP publica solo se consulta por decision del usuario.
     $form.Add_Shown({
         & $LogToBox -Msg "Bienvenido. Selecciona una opcion para comenzar." -Color "Gray"
+        [System.Windows.Forms.Application]::DoEvents()
 
         try {
-            if (Test-NetConnection -ComputerName 'www.microsoft.com' -Port 443 -InformationLevel Quiet -WarningAction SilentlyContinue) {
+            $upAdapters = @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object Status -eq 'Up')
+            if ($upAdapters.Count -eq 0) {
+                $lblConnStatus.Text = "SIN RED"
+                $lblConnStatus.ForeColor = [System.Drawing.Color]::Salmon
+            } elseif (& $TestTcpFast -HostName 'www.microsoft.com' -Port 443 -TimeoutMs 2000) {
                 $lblConnStatus.Text = "CONECTADO"
                 $lblConnStatus.ForeColor = [System.Drawing.Color]::LightGreen
             } else {
@@ -436,6 +554,13 @@ function Show-NetworkDiagnosticsMenu {
         }
     })
 
-    $form.ShowDialog() | Out-Null
-    $form.Dispose()
+    try {
+        Set-AegisWindowTheme -Form $form
+        $form.ShowDialog() | Out-Null
+    } finally {
+        if ($tt) { $tt.Dispose() }
+        if ($fontConsoleRegular) { $fontConsoleRegular.Dispose() }
+        if ($fontConsoleBold) { $fontConsoleBold.Dispose() }
+        if ($form) { $form.Dispose() }
+    }
 }

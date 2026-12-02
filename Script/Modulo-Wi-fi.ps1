@@ -1,11 +1,13 @@
-# =================================================================
+﻿# =================================================================
 #  Modulo-Wi-fi
 #
 #  CONTENIDO   : Show-WifiManager
 #  DEPENDENCIAS DEL NUCLEO (heredadas via dot-source):
-#    - Write-Log                 : registro de eventos en el log de la suite
-#    - Invoke-AegisNativeProcess : ejecucion controlada de procesos nativos (wevtutil, dism, robocopy, etc.)
-#    - Read-AegisSafeXml         : carga y valida contenido XML de forma segura
+#    - Write-Log                      : registro de eventos en el log de la suite
+#    - Invoke-AegisNativeProcess      : ejecucion controlada de procesos nativos (wevtutil, dism, robocopy, etc.)
+#    - Read-AegisSafeXml              : carga y valida contenido XML de forma segura
+#    - New-AegisOperationJournal      : abre una bitacora de auditoria para una operacion
+#    - Complete-AegisOperationJournal : cierra y guarda la bitacora de una operacion
 #
 #  CARGA       : . "$PSScriptRoot\Modulo-Wi-fi.ps1"
 #
@@ -150,7 +152,9 @@ function Show-WifiManager {
     # --- 4. BARRA DE ESTADO ---
     $progressBar = New-Object System.Windows.Forms.ProgressBar
     $progressBar.Location = New-Object System.Drawing.Point(20, 490)
-    $progressBar.Size = New-Object System.Drawing.Size(920, 20)
+    $progressBar.Size = New-Object System.Drawing.Size(920, 14)
+    $progressBar.Style = "Continuous"
+    $progressBar.Visible = $false
     $form.Controls.Add($progressBar)
 
     $lblStatus = New-Object System.Windows.Forms.Label
@@ -210,11 +214,15 @@ function Show-WifiManager {
         $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("AegisWifi_" + [guid]::NewGuid().ToString('N'))
         New-Item -Path $tempDir -ItemType Directory -ErrorAction Stop | Out-Null
         $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+        $systemSid = New-Object System.Security.Principal.SecurityIdentifier([System.Security.Principal.WellKnownSidType]::LocalSystemSid, $null)
         $acl = New-Object System.Security.AccessControl.DirectorySecurity
         $acl.SetOwner($identity.User)
         $acl.SetAccessRuleProtection($true, $false)
         $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
             $identity.User, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'
+        )))
+        $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+            $systemSid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'
         )))
         [System.IO.Directory]::SetAccessControl($tempDir, $acl)
         return $tempDir
@@ -249,14 +257,39 @@ function Show-WifiManager {
         }
     }
 
+    $SetBusy = {
+        param([bool]$Busy)
+        $enabled = -not $Busy
+        $btnRefresh.Enabled   = $enabled
+        $btnSelectAll.Enabled = $enabled
+        $btnBackup.Enabled    = $enabled
+        $btnRestore.Enabled   = $enabled
+        $btnDelete.Enabled    = $enabled
+        $chkReveal.Enabled    = $enabled
+        $txtSearch.Enabled    = $enabled
+        $form.Cursor = if ($Busy) { [System.Windows.Forms.Cursors]::WaitCursor } else { [System.Windows.Forms.Cursors]::Default }
+    }
+
     $CreateEncryptedWifiBackup = {
-        param([string[]]$Targets, [string]$OutputPath)
+        param([string[]]$Targets, [string]$OutputPath, [bool]$UpdateProgress = $false)
         $profiles = [System.Collections.Generic.List[object]]::new()
+        $idx = 0
         foreach ($ssid in $Targets) {
+            if ($UpdateProgress) {
+                $lblStatus.Text = "Exportando perfil ($($idx + 1)/$($Targets.Count)): $ssid..."
+                $form.Refresh()
+                [System.Windows.Forms.Application]::DoEvents()
+            }
             $profile = & $ReadWifiProfile -Ssid $ssid -IncludeClearKey $true
             $sha = [System.Security.Cryptography.SHA256]::Create()
             try { $hash = ([BitConverter]::ToString($sha.ComputeHash($profile.XmlBytes)) -replace '-', '') } finally { $sha.Dispose() }
             $profiles.Add([PSCustomObject]@{ Name=$profile.Name; Sha256=$hash; XmlBase64=[Convert]::ToBase64String($profile.XmlBytes) })
+            $idx++
+            if ($UpdateProgress) {
+                $progressBar.Value = [math]::Min($progressBar.Maximum, $idx)
+                $form.Refresh()
+                [System.Windows.Forms.Application]::DoEvents()
+            }
         }
         $bundle = [ordered]@{ SchemaVersion=1; Protection='DPAPI-CurrentUser'; CreatedAt=(Get-Date).ToString('o'); Profiles=@($profiles) }
         $plainBytes = [Text.Encoding]::UTF8.GetBytes(($bundle | ConvertTo-Json -Depth 6 -Compress))
@@ -297,15 +330,23 @@ function Show-WifiManager {
     $ScanWifi = {
         $wifiCache.Clear()
         $lblStatus.Text = "Recuperando perfiles Wi-Fi sin exponer claves..."
-        $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+        & $SetBusy -Busy $true
+        $progressBar.Style = "Marquee"
+        $progressBar.MarqueeAnimationSpeed = 30
+        $progressBar.Visible = $true
+        $form.Refresh()
         [System.Windows.Forms.Application]::DoEvents()
 
         $tempDir = & $NewRestrictedTemp
 
         try {
             Invoke-AegisNativeProcess -FilePath 'netsh.exe' -ArgumentList @('wlan','export','profile',"folder=$tempDir") -TimeoutSeconds 60 | Out-Null
-            
-            $xmlFiles = Get-ChildItem -LiteralPath $tempDir -Filter "*.xml" -ErrorAction Stop
+
+            $xmlFiles = @(Get-ChildItem -LiteralPath $tempDir -Filter "*.xml" -ErrorAction Stop)
+            $progressBar.Style = "Continuous"
+            $progressBar.Value = 0
+            $progressBar.Maximum = [math]::Max(1, $xmlFiles.Count)
+            $scanIdx = 0
             foreach ($file in $xmlFiles) {
                 try {
                     $xmlContent = Read-AegisSafeXml -Path $file.FullName -MaxCharacters 2097152
@@ -322,6 +363,9 @@ function Show-WifiManager {
                     }
                 } catch {
                     Write-Log -LogLevel WARN -Message "WIFI: No se pudo leer '$($file.Name)': $($_.Exception.Message)"
+                } finally {
+                    $scanIdx++
+                    $progressBar.Value = [math]::Min($progressBar.Maximum, $scanIdx)
                 }
             }
         } catch {
@@ -331,7 +375,10 @@ function Show-WifiManager {
             if (Test-Path -LiteralPath $tempDir) {
                 Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
             }
-            $form.Cursor = [System.Windows.Forms.Cursors]::Default
+            $progressBar.Visible = $false
+            $progressBar.Style = "Continuous"
+            $progressBar.Value = 0
+            & $SetBusy -Busy $false
         }
         & $RenderWifi
     }
@@ -344,14 +391,26 @@ function Show-WifiManager {
     
     $RevealSelected = {
         if (-not $chkReveal.Checked -or $grid.SelectedRows.Count -eq 0) { return }
-        $ssid = [string]$grid.SelectedRows[0].Cells['Name'].Value
-        try {
-            $profile = & $ReadWifiProfile -Ssid $ssid -IncludeClearKey $true
-            $wifiCache[$ssid].Password = if ([string]::IsNullOrWhiteSpace($profile.Password)) { '(Sin clave / Enterprise)' } else { $profile.Password }
-        } catch {
-            Write-Log -LogLevel ERROR -Message "WIFI: No se pudo revelar '$ssid': $($_.Exception.Message)"
+        $selectedRow = $grid.SelectedRows[0]
+        $ssid = [string]$selectedRow.Cells['Name'].Value
+        if (-not $wifiCache.ContainsKey($ssid)) { return }
+        $item = $wifiCache[$ssid]
+        if ([string]::IsNullOrWhiteSpace($item.Password)) {
+            try {
+                $profile = & $ReadWifiProfile -Ssid $ssid -IncludeClearKey $true
+                $item.Password = if ([string]::IsNullOrWhiteSpace($profile.Password)) { '(Sin clave / Enterprise)' } else { $profile.Password }
+            } catch {
+                Write-Log -LogLevel ERROR -Message "WIFI: No se pudo revelar '$ssid': $($_.Exception.Message)"
+                return
+            }
         }
-        & $RenderWifi
+        # Actualizar solo la celda de la fila seleccionada sin destruir checkboxes ni seleccion
+        $selectedRow.Cells['Password'].Value = $item.Password
+        $selectedRow.Cells['Password'].Style.ForeColor = if ($item.Password -eq '(Sin clave / Enterprise)') {
+            [System.Drawing.Color]::Silver
+        } else {
+            [System.Drawing.Color]::LightGreen
+        }
     }
     
     $chkReveal.Add_CheckedChanged({
@@ -365,7 +424,17 @@ function Show-WifiManager {
                 return
             }
             & $RevealSelected
-        } else { & $RenderWifi }
+        } else {
+            # Ocultar claves en el lugar sin limpiar checkboxes ni seleccion
+            foreach ($row in $grid.Rows) {
+                $ssid = [string]$row.Cells['Name'].Value
+                if ($wifiCache.ContainsKey($ssid)) {
+                    $item = $wifiCache[$ssid]
+                    $row.Cells['Password'].Value = if ($item.Auth -match 'open|abierta') { '(Sin clave)' } else { '********' }
+                    $row.Cells['Password'].Style.ForeColor = [System.Drawing.Color]::Silver
+                }
+            }
+        }
     })
     
     $grid.Add_SelectionChanged({ 
@@ -407,33 +476,43 @@ function Show-WifiManager {
 
     # 3. BACKUP (EXPORTAR)
     $btnBackup.Add_Click({
+        $grid.EndEdit() | Out-Null
         $targets = @()
         foreach ($row in $grid.Rows) {
             if ($row.Cells["Check"].Value -eq $true) { $targets += $row.Cells["Name"].Value }
         }
 
-        if ($targets.Count -eq 0) { [System.Windows.Forms.MessageBox]::Show("Selecciona al menos una red.", "Aviso", 0, 48); return }
+        if ($targets.Count -eq 0) { [System.Windows.Forms.MessageBox]::Show("Selecciona al menos una red.", "Aviso", 0, 48) | Out-Null; return }
 
         $dialog = New-Object System.Windows.Forms.SaveFileDialog
         $dialog.Title = 'Guardar respaldo Wi-Fi cifrado'
         $dialog.Filter = 'Respaldo Wi-Fi Aegis (*.aegiswifi)|*.aegiswifi'
         $dialog.FileName = 'WiFi_Backup_' + (Get-Date -Format 'yyyyMMdd_HHmm') + '.aegiswifi'
-        if ($dialog.ShowDialog() -ne 'OK') { return }
-        $backupPath = $dialog.FileName
+        $backupPath = $null
+        try {
+            if ($dialog.ShowDialog() -ne 'OK') { return }
+            $backupPath = $dialog.FileName
+        } finally {
+            $dialog.Dispose()
+        }
 
-        $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+        & $SetBusy -Busy $true
+        $progressBar.Style = "Continuous"
         $progressBar.Value = 0
-        $progressBar.Maximum = $targets.Count
+        $progressBar.Maximum = [math]::Max(1, $targets.Count)
+        $progressBar.Visible = $true
         try {
             Add-Type -AssemblyName System.Security -ErrorAction SilentlyContinue
-            & $CreateEncryptedWifiBackup -Targets $targets -OutputPath $backupPath | Out-Null
+            & $CreateEncryptedWifiBackup -Targets $targets -OutputPath $backupPath -UpdateProgress $true | Out-Null
             $lblStatus.Text = "Respaldo cifrado creado: $($targets.Count) perfiles."
             [System.Windows.Forms.MessageBox]::Show("Respaldo protegido para el usuario actual de Windows.`n`nArchivo: $backupPath", "Resultado", 0, 64) | Out-Null
         } catch {
             Write-Log -LogLevel ERROR -Message "WIFI: Error creando respaldo cifrado: $($_.Exception.Message)"
             [System.Windows.Forms.MessageBox]::Show("No se pudo crear el respaldo: $($_.Exception.Message)", "Error", 0, 16) | Out-Null
         } finally {
-            $form.Cursor = [System.Windows.Forms.Cursors]::Default
+            $progressBar.Visible = $false
+            $progressBar.Value = 0
+            & $SetBusy -Busy $false
         }
     })
 
@@ -443,15 +522,24 @@ function Show-WifiManager {
         $dialog.Title = "Selecciona un respaldo Wi-Fi cifrado"
         $dialog.Filter = "Respaldo Wi-Fi Aegis (*.aegiswifi)|*.aegiswifi"
         $dialog.Multiselect = $false
-        if ($dialog.ShowDialog() -ne 'OK') { return }
-        $backupFile = $dialog.FileName
+        $backupFile = $null
+        try {
+            if ($dialog.ShowDialog() -ne 'OK') { return }
+            $backupFile = $dialog.FileName
+        } finally {
+            $dialog.Dispose()
+        }
 
-        $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+        & $SetBusy -Busy $true
+        $progressBar.Style = "Continuous"
         $progressBar.Value = 0
         $progressBar.Maximum = 100
+        $progressBar.Visible = $true
         $errors = 0
         $restored = 0
         $tempDir = $null
+        $journal = $null
+        $restoreResults = [System.Collections.Generic.List[object]]::new()
         
         try {
             Add-Type -AssemblyName System.Security -ErrorAction SilentlyContinue
@@ -462,10 +550,14 @@ function Show-WifiManager {
             $bundle = [Text.Encoding]::UTF8.GetString($plainBytes) | ConvertFrom-Json -ErrorAction Stop
             if ($bundle.SchemaVersion -ne 1 -or $bundle.Protection -ne 'DPAPI-CurrentUser') { throw 'Formato de respaldo no compatible.' }
             $tempDir = & $NewRestrictedTemp
-            $profileCount = @($bundle.Profiles).Count
-            $progressBar.Maximum = [math]::Max(1, $profileCount)
-            foreach ($profile in @($bundle.Profiles)) {
+            $bundleProfiles = @($bundle.Profiles)
+            $journal = New-AegisOperationJournal -Module 'WiFi' -Action 'RestoreProfiles' -Targets @($bundleProfiles | ForEach-Object { [string]$_.Name }) -Metadata @{ BackupFile=$backupFile }
+            $progressBar.Maximum = [math]::Max(1, $bundleProfiles.Count)
+            foreach ($profile in $bundleProfiles) {
                 try {
+                    $lblStatus.Text = "Importando perfil ($($restored + $errors + 1)/$($bundleProfiles.Count)): $($profile.Name)..."
+                    $form.Refresh()
+                    [System.Windows.Forms.Application]::DoEvents()
                     $xmlBytes = [Convert]::FromBase64String([string]$profile.XmlBase64)
                     $sha = [System.Security.Cryptography.SHA256]::Create()
                     try { $hash = ([BitConverter]::ToString($sha.ComputeHash($xmlBytes)) -replace '-', '') } finally { $sha.Dispose() }
@@ -475,43 +567,60 @@ function Show-WifiManager {
                     [System.IO.File]::WriteAllBytes($xmlPath, $xmlBytes)
                     $profileXml = Read-AegisSafeXml -Path $xmlPath -MaxCharacters 2097152
                     if ($profileXml.DocumentElement.LocalName -ne 'WLANProfile' -or $profileXml.DocumentElement.NamespaceURI -notmatch '^http://www\.microsoft\.com/networking/WLAN/profile/v\d+$') { throw 'XML WLAN invalido.' }
-                    Invoke-AegisNativeProcess -FilePath 'netsh.exe' -ArgumentList @('wlan','add','profile',"filename=$xmlPath",'user=current') -TimeoutSeconds 60 | Out-Null
+                    # Preferir user=all para disponibilidad global aun cuando se eleva con cuenta Admin distinta; fallback a user=current
+                    $addRes = Invoke-AegisNativeProcess -FilePath 'netsh.exe' -ArgumentList @('wlan','add','profile',"filename=$xmlPath",'user=all') -TimeoutSeconds 60 -NoThrow
+                    if (-not $addRes.Succeeded) {
+                        Invoke-AegisNativeProcess -FilePath 'netsh.exe' -ArgumentList @('wlan','add','profile',"filename=$xmlPath",'user=current') -TimeoutSeconds 60 | Out-Null
+                    }
                     $restored++
-                    $progressBar.Value = [math]::Min($progressBar.Maximum, $restored + $errors)
+                    $restoreResults.Add([PSCustomObject]@{ Profile=$profile.Name; Success=$true })
                 } catch {
                     $errors++
+                    $restoreResults.Add([PSCustomObject]@{ Profile=$profile.Name; Success=$false; Error=$_.Exception.Message })
                     Write-Log -LogLevel ERROR -Message "WIFI: Error importando '$($profile.Name)': $($_.Exception.Message)"
+                } finally {
+                    $progressBar.Value = [math]::Min($progressBar.Maximum, $restored + $errors)
+                    $form.Refresh()
+                    [System.Windows.Forms.Application]::DoEvents()
                 }
+            }
+            if ($journal) {
+                $st = if ($errors -eq 0) { 'Completed' } elseif ($restored -gt 0) { 'Partial' } else { 'Failed' }
+                Complete-AegisOperationJournal -Journal $journal -Status $st -Results @($restoreResults) | Out-Null
             }
         } catch {
             $errors++
+            if ($journal) { Complete-AegisOperationJournal -Journal $journal -Status Failed -Results @($_.Exception.Message) | Out-Null }
             Write-Log -LogLevel ERROR -Message "WIFI: Respaldo invalido o no descifrable: $($_.Exception.Message)"
             [System.Windows.Forms.MessageBox]::Show("No se pudo abrir el respaldo. Debe restaurarse con el mismo usuario de Windows que lo creo.`n`n$($_.Exception.Message)", "Error", 0, 16) | Out-Null
         } finally {
             if ($tempDir -and (Test-Path -LiteralPath $tempDir)) { Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue }
-            $form.Cursor = [System.Windows.Forms.Cursors]::Default
+            $progressBar.Visible = $false
+            $progressBar.Value = 0
+            & $SetBusy -Busy $false
         }
 
         $lblStatus.Text = "Importados $restored perfiles; $errors errores."
-        [System.Windows.Forms.MessageBox]::Show($lblStatus.Text, "Resultado", 0, $(if ($errors -eq 0) { 64 } else { 48 }))
+        [System.Windows.Forms.MessageBox]::Show($lblStatus.Text, "Resultado", 0, $(if ($errors -eq 0) { 64 } else { 48 })) | Out-Null
         & $ScanWifi
     })
 
     # 5. ELIMINAR
     $btnDelete.Add_Click({
+        $grid.EndEdit() | Out-Null
         $targets = @()
         foreach ($row in $grid.Rows) {
             if ($row.Cells["Check"].Value -eq $true) { $targets += $row.Cells["Name"].Value }
         }
 
-        if ($targets.Count -eq 0) { [System.Windows.Forms.MessageBox]::Show("Selecciona una red para eliminar.", "Aviso", 0, 48); return }
+        if ($targets.Count -eq 0) { [System.Windows.Forms.MessageBox]::Show("Selecciona una red para eliminar.", "Aviso", 0, 48) | Out-Null; return }
 
-        if ([System.Windows.Forms.MessageBox]::Show("Eliminar $($targets.Count) redes Wi-Fi del sistema?\n\nEsta accion olvidara las contrasenas y no se conectara automaticamente.", "Confirmar Eliminacion", 4, 32) -ne 'Yes') { return }
+        if ([System.Windows.Forms.MessageBox]::Show("Eliminar $($targets.Count) redes Wi-Fi del sistema?`n`nEsta accion olvidara las contrasenas y no se conectara automaticamente.", "Confirmar Eliminacion", 4, 32) -ne 'Yes') { return }
 
         $autoBackupDir = Join-Path (Split-Path -Parent $PSScriptRoot) 'Backup\WiFi'
-        if (-not (Test-Path -LiteralPath $autoBackupDir)) { New-Item -Path $autoBackupDir -ItemType Directory -Force -ErrorAction Stop | Out-Null }
         $autoBackupPath = Join-Path $autoBackupDir ("BeforeDelete_" + (Get-Date -Format 'yyyy-MM-dd_HH-mm-ss') + '.aegiswifi')
         try {
+            if (-not (Test-Path -LiteralPath $autoBackupDir)) { New-Item -Path $autoBackupDir -ItemType Directory -Force -ErrorAction Stop | Out-Null }
             Add-Type -AssemblyName System.Security -ErrorAction SilentlyContinue
             & $CreateEncryptedWifiBackup -Targets $targets -OutputPath $autoBackupPath | Out-Null
         } catch {
@@ -519,34 +628,54 @@ function Show-WifiManager {
             return
         }
 
-        $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+        $journal = New-AegisOperationJournal -Module 'WiFi' -Action 'DeleteProfiles' -Targets $targets -Metadata @{ BackupPath=$autoBackupPath }
+        $deleteResults = [System.Collections.Generic.List[object]]::new()
+
+        & $SetBusy -Busy $true
+        $progressBar.Style = "Continuous"
         $progressBar.Value = 0
-        $progressBar.Maximum = $targets.Count
+        $progressBar.Maximum = [math]::Max(1, $targets.Count)
+        $progressBar.Visible = $true
         $count = 0
         $errors = 0
 
         try {
             foreach ($ssid in $targets) {
-                $count++
-                $lblStatus.Text = "Eliminando: $ssid..."
-                $progressBar.Value = $count
-                $deleteResult = Invoke-AegisNativeProcess -FilePath 'netsh.exe' -ArgumentList @('wlan','delete','profile',"name=$ssid") -TimeoutSeconds 60 -NoThrow
-                if (-not $deleteResult.Succeeded) {
-                    $errors++
-                    Write-Log -LogLevel ERROR -Message "WIFI: Error eliminando '$ssid' (codigo $($deleteResult.ExitCode))."
+                $lblStatus.Text = "Eliminando ($($count + 1)/$($targets.Count)): $ssid..."
+                $form.Refresh()
+                [System.Windows.Forms.Application]::DoEvents()
+                try {
+                    $deleteResult = Invoke-AegisNativeProcess -FilePath 'netsh.exe' -ArgumentList @('wlan','delete','profile',"name=$ssid") -TimeoutSeconds 60 -NoThrow
+                    if (-not $deleteResult.Succeeded) {
+                        $errors++
+                        $deleteResults.Add([PSCustomObject]@{ Profile=$ssid; Success=$false; ExitCode=$deleteResult.ExitCode })
+                        Write-Log -LogLevel ERROR -Message "WIFI: Error eliminando '$ssid' (codigo $($deleteResult.ExitCode))."
+                    } else {
+                        $deleteResults.Add([PSCustomObject]@{ Profile=$ssid; Success=$true })
+                    }
+                } finally {
+                    $count++
+                    $progressBar.Value = [math]::Min($progressBar.Maximum, $count)
+                    $form.Refresh()
+                    [System.Windows.Forms.Application]::DoEvents()
                 }
             }
+            $st = if ($errors -eq 0) { 'Completed' } elseif ($errors -lt $targets.Count) { 'Partial' } else { 'Failed' }
+            Complete-AegisOperationJournal -Journal $journal -Status $st -Results @($deleteResults) | Out-Null
         } finally {
-            $form.Cursor = [System.Windows.Forms.Cursors]::Default
+            $progressBar.Visible = $false
+            $progressBar.Value = 0
+            & $SetBusy -Busy $false
         }
 
         $lblStatus.Text = "Eliminadas $($targets.Count - $errors) redes; $errors errores."
-        [System.Windows.Forms.MessageBox]::Show($lblStatus.Text, "Resultado", 0, $(if ($errors -eq 0) { 64 } else { 48 }))
+        [System.Windows.Forms.MessageBox]::Show($lblStatus.Text, "Resultado", 0, $(if ($errors -eq 0) { 64 } else { 48 })) | Out-Null
         
         # Recargar lista
         & $ScanWifi
     })
 
+    Set-AegisWindowTheme -Form $form
     $form.ShowDialog() | Out-Null
     $form.Dispose()
 }
