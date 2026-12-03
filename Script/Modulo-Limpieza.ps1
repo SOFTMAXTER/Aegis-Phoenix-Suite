@@ -150,6 +150,235 @@ function Remove-FilesSafely {
     return [PSCustomObject]$result
 }
 
+function Initialize-AegisCleanMgrWindowHelper {
+    if (-not ([System.Management.Automation.PSTypeName]'AegisCleanMgrWindowHelper').Type) {
+        $windowHelperDef = @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class AegisCleanMgrWindowHelper {
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RECT {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsIconic(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+    [DllImport("user32.dll")]
+    private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+    [DllImport("user32.dll")]
+    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    private static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+    private const int GWL_EXSTYLE = -20;
+    private const int WS_EX_TOPMOST = 0x00000008;
+    private const uint SWP_NOSIZE = 0x0001;
+    private const uint SWP_NOMOVE = 0x0002;
+    private const uint SWP_NOACTIVATE = 0x0010;
+    private const uint SWP_SHOWWINDOW = 0x0040;
+    private const int SW_RESTORE = 9;
+
+    public static IntPtr FindVisibleWindowByPid(int pid) {
+        if (pid <= 0) return IntPtr.Zero;
+        IntPtr found = IntPtr.Zero;
+        EnumWindows(delegate(IntPtr hWnd, IntPtr lParam) {
+            uint windowPid = 0;
+            GetWindowThreadProcessId(hWnd, out windowPid);
+            if (windowPid == (uint)pid && IsWindowVisible(hWnd)) {
+                RECT rect;
+                if (GetWindowRect(hWnd, out rect)) {
+                    if ((rect.Right - rect.Left) > 50 && (rect.Bottom - rect.Top) > 30) {
+                        found = hWnd;
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
+
+    public static bool IsWindowTopMost(IntPtr hWnd) {
+        return hWnd != IntPtr.Zero && IsWindow(hWnd) && ((GetWindowLong(hWnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0);
+    }
+
+    public static bool EnsureWindowTopMost(IntPtr hWnd) {
+        if (hWnd == IntPtr.Zero || !IsWindow(hWnd)) return false;
+        if (!IsIconic(hWnd) && !IsWindowTopMost(hWnd)) {
+            SetWindowPos(hWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
+        return true;
+    }
+
+    public static bool BringProcessWindowToFront(int pid, IntPtr fallbackHandle) {
+        IntPtr hWnd = FindVisibleWindowByPid(pid);
+        if (hWnd == IntPtr.Zero) hWnd = fallbackHandle;
+        if (hWnd == IntPtr.Zero || !IsWindow(hWnd)) return false;
+        if (IsIconic(hWnd)) ShowWindow(hWnd, SW_RESTORE);
+        SetWindowPos(hWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        SetForegroundWindow(hWnd);
+        return true;
+    }
+}
+'@
+        Add-Type -TypeDefinition $windowHelperDef -ErrorAction Stop | Out-Null
+    }
+}
+
+function Invoke-AegisCleaningProcess {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory=$true)][string]$FilePath,
+        [string[]]$ArgumentList = @(),
+        [ValidateRange(0, 86400)][int]$TimeoutSeconds = 7200,
+        [int[]]$ValidExitCodes = @(0),
+        [switch]$GuiWindow,
+        [scriptblock]$OnProcessStarted,
+        [switch]$NoThrow
+    )
+
+    $resolvedCommand = Get-Command -Name $FilePath -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $resolvedCommand -and -not (Test-Path -LiteralPath $FilePath -PathType Leaf)) {
+        throw "No se encontro el ejecutable requerido: $FilePath"
+    }
+    $resolvedPath = if ($resolvedCommand) { $resolvedCommand.Source } else { $FilePath }
+    if ([string]::IsNullOrWhiteSpace($resolvedPath)) { $resolvedPath = $FilePath }
+
+    $hasArgConverter = $null -ne (Get-Command -Name 'ConvertTo-AegisNativeArgument' -ErrorAction SilentlyContinue)
+    $formattedArgs = ($ArgumentList | ForEach-Object {
+        $argText = [string]$_
+        if ($hasArgConverter) {
+            ConvertTo-AegisNativeArgument -Argument $argText
+        } elseif ([string]::IsNullOrEmpty($argText)) {
+            '""'
+        } elseif ($argText -match '[\s"]') {
+            '"' + ($argText -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
+        } else {
+            $argText
+        }
+    }) -join ' '
+
+    $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+    $startInfo.FileName = $resolvedPath
+    $startInfo.Arguments = $formattedArgs
+    $startInfo.UseShellExecute = $false
+    $startInfo.CreateNoWindow = -not $GuiWindow
+    $startInfo.RedirectStandardOutput = -not $GuiWindow
+    $startInfo.RedirectStandardError = -not $GuiWindow
+
+    if ($GuiWindow) {
+        Initialize-AegisCleanMgrWindowHelper
+    }
+
+    $process = New-Object System.Diagnostics.Process
+    $process.StartInfo = $startInfo
+    $startedAt = Get-Date
+    $timedOut = $false
+    $stdout = ''
+    $stderr = ''
+    $stdoutTask = $null
+    $stderrTask = $null
+
+    try {
+        if (-not $process.Start()) { throw "No fue posible iniciar '$FilePath'." }
+        try { [void]$process.Handle } catch {}
+
+        if (-not $GuiWindow) {
+            $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+            $stderrTask = $process.StandardError.ReadToEndAsync()
+        }
+
+        if ($OnProcessStarted) {
+            & $OnProcessStarted $process
+        }
+
+        $lastWindowCheck = [DateTime]::MinValue
+        while (-not $process.HasExited) {
+            [System.Windows.Forms.Application]::DoEvents()
+
+            if ($GuiWindow) {
+                $now = Get-Date
+                if (($now - $lastWindowCheck).TotalMilliseconds -ge 250) {
+                    $lastWindowCheck = $now
+                    $hWnd = [AegisCleanMgrWindowHelper]::FindVisibleWindowByPid($process.Id)
+                    if ($hWnd -eq [IntPtr]::Zero) {
+                        try {
+                            $process.Refresh()
+                            $hWnd = $process.MainWindowHandle
+                        } catch {}
+                    }
+                    if ($hWnd -ne [IntPtr]::Zero) {
+                        [void][AegisCleanMgrWindowHelper]::EnsureWindowTopMost($hWnd)
+                    }
+                }
+            }
+
+            if ($TimeoutSeconds -gt 0 -and ((Get-Date) - $startedAt).TotalSeconds -ge $TimeoutSeconds) {
+                $timedOut = $true
+                try { $process.Kill() } catch {}
+                [void]$process.WaitForExit(5000)
+                break
+            }
+
+            [void]$process.WaitForExit(50)
+        }
+
+        if (-not $GuiWindow) {
+            $streamWaitMs = if ($timedOut) { 2000 } else { 15000 }
+            if ($stdoutTask -and $stdoutTask.Wait($streamWaitMs)) { $stdout = $stdoutTask.Result }
+            if ($stderrTask -and $stderrTask.Wait($streamWaitMs)) { $stderr = $stderrTask.Result }
+        }
+        $exitCode = if ($timedOut) { -1 } else { $process.ExitCode }
+    } finally {
+        $process.Dispose()
+    }
+
+    $result = [PSCustomObject]@{
+        FilePath   = $resolvedPath
+        Arguments  = @($ArgumentList)
+        ExitCode   = $exitCode
+        TimedOut   = $timedOut
+        Succeeded  = (-not $timedOut -and $exitCode -in $ValidExitCodes)
+        StdOut     = [string]$stdout
+        StdErr     = [string]$stderr
+        DurationMs = [math]::Round(((Get-Date) - $startedAt).TotalMilliseconds)
+    }
+    if (-not $result.Succeeded -and -not $NoThrow) {
+        $reason = if ($timedOut) { "Tiempo de espera agotado ($TimeoutSeconds s)." } else { "Codigo de salida $exitCode." }
+        $detail = @($stderr, $stdout) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -First 1
+        throw "$FilePath fallo. $reason $detail"
+    }
+    return $result
+}
+
 # --- FUNCIoN MEJORADA Y BLINDADA: Menu Principal de Limpieza ---
 
 function Show-CleaningMenu {
@@ -297,8 +526,63 @@ function Show-CleaningMenu {
     $chkForce.Checked = $false
     $form.Controls.Add($chkForce)
 
+    $cleanState = @{
+        IsRunning             = $false
+        ActiveCleanMgrPid     = 0
+        ActiveCleanMgrProcess = $null
+    }
+
+    $btnFocusCleanMgr = New-Object System.Windows.Forms.Button
+    $btnFocusCleanMgr.Text = "Mostrar ventana de CleanMgr"
+    $btnFocusCleanMgr.Location = New-Object System.Drawing.Point(20, 552)
+    $btnFocusCleanMgr.Size = New-Object System.Drawing.Size(220, 30)
+    $btnFocusCleanMgr.BackColor = [System.Drawing.Color]::FromArgb(60, 60, 60)
+    $btnFocusCleanMgr.ForeColor = [System.Drawing.Color]::White
+    $btnFocusCleanMgr.FlatStyle = "Flat"
+    $btnFocusCleanMgr.Visible = $false
+    $form.Controls.Add($btnFocusCleanMgr)
+
+    $btnFocusCleanMgr.Add_Click({
+        if ($cleanState.ActiveCleanMgrPid -gt 0) {
+            try {
+                Initialize-AegisCleanMgrWindowHelper
+                $fallbackHandle = [IntPtr]::Zero
+                if ($cleanState.ActiveCleanMgrProcess) {
+                    $cleanState.ActiveCleanMgrProcess.Refresh()
+                    $fallbackHandle = $cleanState.ActiveCleanMgrProcess.MainWindowHandle
+                }
+                [void][AegisCleanMgrWindowHelper]::BringProcessWindowToFront($cleanState.ActiveCleanMgrPid, $fallbackHandle)
+            } catch {}
+        }
+    })
+
+    $form.Add_Activated({
+        if ($cleanState.ActiveCleanMgrPid -gt 0) {
+            try {
+                Initialize-AegisCleanMgrWindowHelper
+                $hWnd = [AegisCleanMgrWindowHelper]::FindVisibleWindowByPid($cleanState.ActiveCleanMgrPid)
+                if ($hWnd -eq [IntPtr]::Zero -and $cleanState.ActiveCleanMgrProcess) {
+                    $cleanState.ActiveCleanMgrProcess.Refresh()
+                    $hWnd = $cleanState.ActiveCleanMgrProcess.MainWindowHandle
+                }
+                if ($hWnd -ne [IntPtr]::Zero) {
+                    [void][AegisCleanMgrWindowHelper]::EnsureWindowTopMost($hWnd)
+                }
+            } catch {}
+        }
+    })
+
+    $form.Add_FormClosing({
+        param($sender, $e)
+        if ($cleanState.IsRunning) {
+            $e.Cancel = $true
+            [System.Windows.Forms.MessageBox]::Show($form, "Hay una operacion de limpieza en curso. Espera a que finalice antes de cerrar esta ventana.", "Operacion en curso", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information) | Out-Null
+        }
+    })
+
     # --- LOGICA: SCAN ---
     $btnScan.Add_Click({
+        $cleanState.IsRunning = $true
         $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
         $btnScan.Enabled = $false
         $btnClean.Enabled = $false
@@ -347,6 +631,7 @@ function Show-CleaningMenu {
             Write-Log -LogLevel WARN -Message "LIMPIEZA: Analisis parcial: $($_.Exception.Message)"
         } finally {
             if ($shell) { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($shell) }
+            $cleanState.IsRunning = $false
             $progressBar.Visible = $false
             $progressBar.Value = 0
             $btnScan.Enabled = $true
@@ -379,23 +664,27 @@ function Show-CleaningMenu {
         }
 
         if ($tasks.Count -eq 0) {
-            [System.Windows.Forms.MessageBox]::Show("Selecciona al menos una categoria.", "Aviso", 0, 48) | Out-Null
+            [System.Windows.Forms.MessageBox]::Show($form, "Selecciona al menos una categoria.", "Aviso", 0, 48) | Out-Null
             return
         }
 
         # Advertencia especial para DEEP CLEAN
         if ($tasks -contains "DEEP") {
             $warn = "Has seleccionado 'Limpieza Profunda'.`n`n- Se ejecutaran DISM y CleanMgr, que pueden retirar instalaciones anteriores.`n- No se forzaran permisos ni se borrara Windows.old manualmente.`n- El proceso puede tardar mucho.`n`nDeseas continuar?"
-            if ([System.Windows.Forms.MessageBox]::Show($warn, "Advertencia Critica", 4, 48) -ne 'Yes') { return }
+            if ([System.Windows.Forms.MessageBox]::Show($form, $warn, "Advertencia Critica", 4, 48) -ne 'Yes') { return }
         }
 
         # Confirmacion general
-        if ([System.Windows.Forms.MessageBox]::Show("Iniciar proceso de limpieza?", "Confirmar", 4, 32) -ne 'Yes') { return }
+        if ([System.Windows.Forms.MessageBox]::Show($form, "Iniciar proceso de limpieza?", "Confirmar", 4, 32) -ne 'Yes') { return }
 
+        $cleanState.IsRunning = $true
         $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+        $grid.Enabled = $false
+        $chkForce.Enabled = $false
         $btnScan.Enabled = $false
         $btnClean.Enabled = $false
         $progressBar.Style = "Continuous"
+        $progressBar.MarqueeAnimationSpeed = 0
         $progressBar.Value = 0
         $progressBar.Maximum = [Math]::Max(1, $tasks.Count)
         $progressBar.Visible = $true
@@ -501,13 +790,16 @@ function Show-CleaningMenu {
                     }
                 }
                 "DEEP" {
-                    $lblStatus.Text = "Ejecutando Limpieza Profunda (DISM/CleanMgr)..."
+                    $progressBar.Style = "Marquee"
+                    $progressBar.MarqueeAnimationSpeed = 30
+                    $lblStatus.Text = "Limpieza profunda (1/2): Ejecutando DISM StartComponentCleanup..."
                     $lblStatus.ForeColor = [System.Drawing.Color]::Cyan
+                    $form.Refresh()
                     [System.Windows.Forms.Application]::DoEvents()
                     
                     $stateFlagsBackup = [System.Collections.Generic.List[object]]::new()
                     try {
-                        $dismResult = Invoke-AegisNativeProcess -FilePath 'dism.exe' -ArgumentList @('/Online','/Cleanup-Image','/StartComponentCleanup','/NoRestart') -TimeoutSeconds 7200
+                        $dismResult = Invoke-AegisCleaningProcess -FilePath 'dism.exe' -ArgumentList @('/Online','/Cleanup-Image','/StartComponentCleanup','/NoRestart') -TimeoutSeconds 7200
                         $operationResults.Add([PSCustomObject]@{ Step='DISM StartComponentCleanup'; Success=$true; ExitCode=$dismResult.ExitCode })
                         
                         # No incluir Recycle Bin salvo que el usuario haya marcado la Papelera explicitamente
@@ -525,8 +817,26 @@ function Show-CleaningMenu {
                         }
                         
                         if (Test-AegisCapability -Command 'cleanmgr.exe') {
-                            $cleanMgrResult = Invoke-AegisNativeProcess -FilePath 'cleanmgr.exe' -ArgumentList @('/sagerun:99') -TimeoutSeconds 7200
-                            $operationResults.Add([PSCustomObject]@{ Step='CleanMgr'; Success=$true; ExitCode=$cleanMgrResult.ExitCode })
+                            $lblStatus.Text = "Limpieza profunda (2/2): Ejecutando Liberador de espacio en disco (CleanMgr)..."
+                            $lblStatus.ForeColor = [System.Drawing.Color]::Cyan
+                            $form.Refresh()
+                            [System.Windows.Forms.Application]::DoEvents()
+
+                            try {
+                                $cleanMgrResult = Invoke-AegisCleaningProcess -FilePath 'cleanmgr.exe' -ArgumentList @('/sagerun:99') -TimeoutSeconds 7200 -GuiWindow -OnProcessStarted {
+                                    param($proc)
+                                    $cleanState.ActiveCleanMgrPid = $proc.Id
+                                    $cleanState.ActiveCleanMgrProcess = $proc
+                                    $btnFocusCleanMgr.Visible = $true
+                                    $form.Refresh()
+                                    [System.Windows.Forms.Application]::DoEvents()
+                                }
+                                $operationResults.Add([PSCustomObject]@{ Step='CleanMgr'; Success=$true; ExitCode=$cleanMgrResult.ExitCode })
+                            } finally {
+                                $cleanState.ActiveCleanMgrPid = 0
+                                $cleanState.ActiveCleanMgrProcess = $null
+                                $btnFocusCleanMgr.Visible = $false
+                            }
                         } else {
                             Write-Log -LogLevel WARN -Message 'LIMPIEZA: CleanMgr no esta disponible; se completo solamente DISM.'
                         }
@@ -541,6 +851,8 @@ function Show-CleaningMenu {
                         $operationResults.Add([PSCustomObject]@{ Step='DeepClean'; Success=$false; Error=$_.Exception.Message })
                         Write-Log -LogLevel ERROR -Message "Error en Deep Clean GUI: $($_.Exception.Message)"
                     } finally {
+                        $progressBar.Style = "Continuous"
+                        $progressBar.MarqueeAnimationSpeed = 0
                         foreach ($backupEntry in $stateFlagsBackup) {
                             try {
                                 if ($backupEntry.HadValue) {
@@ -572,9 +884,17 @@ function Show-CleaningMenu {
             if (-not (Get-Process -Name explorer -ErrorAction SilentlyContinue)) {
                 Start-Process "explorer.exe" -ErrorAction SilentlyContinue
             }
+            $cleanState.IsRunning = $false
+            $cleanState.ActiveCleanMgrPid = 0
+            $cleanState.ActiveCleanMgrProcess = $null
+            $btnFocusCleanMgr.Visible = $false
+            $progressBar.Style = "Continuous"
+            $progressBar.MarqueeAnimationSpeed = 0
             $progressBar.Visible = $false
             $progressBar.Value = 0
             $form.Cursor = [System.Windows.Forms.Cursors]::Default
+            $grid.Enabled = $true
+            $chkForce.Enabled = $true
             $btnScan.Enabled = $true
             $btnClean.Enabled = $true
         }
@@ -584,7 +904,7 @@ function Show-CleaningMenu {
         $lblStatus.ForeColor = [System.Drawing.Color]::LightGreen
         $msg = "Proceso terminado. Errores: $cleanErrors."
         if ($totalFreed -gt 0) { $msg += "`n`nEspacio recuperado aprox: $freedMB MB" }
-        [System.Windows.Forms.MessageBox]::Show($msg, "Resultado", 0, $(if ($cleanErrors -eq 0) { 64 } else { 48 })) | Out-Null
+        [System.Windows.Forms.MessageBox]::Show($form, $msg, "Resultado", 0, $(if ($cleanErrors -eq 0) { 64 } else { 48 })) | Out-Null
     })
 
     Set-AegisWindowTheme -Form $form
