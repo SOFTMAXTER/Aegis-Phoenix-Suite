@@ -10,6 +10,37 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+$script:AegisFirewallI18nPath = Join-Path $PSScriptRoot 'I18n.ps1'
+if (Test-Path -LiteralPath $script:AegisFirewallI18nPath -PathType Leaf) {
+    try {
+        . $script:AegisFirewallI18nPath
+        $savedLang = Get-AegisSavedLanguagePreference
+        [void](Initialize-AegisI18n -PreferredLanguage $savedLang)
+    } catch {}
+}
+
+function Get-FirewallText {
+    param(
+        [Parameter(Mandatory=$true)][string]$Key,
+        [Parameter(Mandatory=$true)][string]$Fallback,
+        [object[]]$FormatArgs = @()
+    )
+    if (Get-Command -Name Get-AegisString -ErrorAction SilentlyContinue) {
+        $resolved = if ($FormatArgs -and $FormatArgs.Count -gt 0) {
+            Get-AegisString $Key @FormatArgs
+        } else {
+            Get-AegisString $Key
+        }
+        if (-not [string]::IsNullOrWhiteSpace($resolved) -and $resolved -ne $Key) {
+            return $resolved
+        }
+    }
+    if ($FormatArgs -and $FormatArgs.Count -gt 0) {
+        try { return [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, $Fallback, $FormatArgs) } catch {}
+    }
+    return $Fallback
+}
+
 function ConvertTo-SafeElevationArgument {
     param([AllowEmptyString()][string]$Value)
     if ($null -eq $Value -or $Value.Length -eq 0) { return '""' }
@@ -35,9 +66,10 @@ function ConvertTo-SafeElevationArgument {
 
 function Show-FirewallError {
     param([string]$Message)
+    $title = Get-FirewallText -Key 'firewall.dialog_title' -Fallback 'Aegis Phoenix - Firewall'
     try {
         Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
-        [System.Windows.Forms.MessageBox]::Show($Message, 'Aegis Phoenix - Firewall', 0, 16) | Out-Null
+        [System.Windows.Forms.MessageBox]::Show($Message, $title, 0, 16) | Out-Null
     } catch {
         Write-Error $Message
     }
@@ -47,10 +79,10 @@ try {
     $expandedProgram = [Environment]::ExpandEnvironmentVariables($Program.Trim())
     $fullPath = [IO.Path]::GetFullPath($expandedProgram)
     if ([IO.Path]::GetExtension($fullPath) -ine '.exe') {
-        throw 'Solo se admiten archivos .exe.'
+        throw (Get-FirewallText -Key 'firewall.err_only_exe' -Fallback 'Solo se admiten archivos .exe.')
     }
     if ($Action -eq 'Block' -and -not (Test-Path -LiteralPath $fullPath -PathType Leaf)) {
-        throw "El ejecutable no existe: $fullPath"
+        throw (Get-FirewallText -Key 'firewall.err_not_found' -Fallback 'El ejecutable no existe: {0}' -FormatArgs @($fullPath))
     }
 
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -84,13 +116,15 @@ try {
         foreach ($existingName in @($legacyRuleName, $outRuleName, $inRuleName)) {
             Get-NetFirewallRule -Name $existingName -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction Stop
         }
-        New-NetFirewallRule -Name $outRuleName -DisplayName "Aegis Phoenix - Bloqueo Salida - $fileName" -Direction Outbound -Program $fullPath -Action Block -Enabled True -Profile Any -ErrorAction Stop | Out-Null
-        New-NetFirewallRule -Name $inRuleName -DisplayName "Aegis Phoenix - Bloqueo Entrada - $fileName" -Direction Inbound -Program $fullPath -Action Block -Enabled True -Profile Any -ErrorAction Stop | Out-Null
+        $outDisplay = Get-FirewallText -Key 'firewall.rule_outbound' -Fallback "Aegis Phoenix - Bloqueo Salida - {0}" -FormatArgs @($fileName)
+        $inDisplay  = Get-FirewallText -Key 'firewall.rule_inbound'  -Fallback "Aegis Phoenix - Bloqueo Entrada - {0}" -FormatArgs @($fileName)
+        New-NetFirewallRule -Name $outRuleName -DisplayName $outDisplay -Direction Outbound -Program $fullPath -Action Block -Enabled True -Profile Any -ErrorAction Stop | Out-Null
+        New-NetFirewallRule -Name $inRuleName -DisplayName $inDisplay -Direction Inbound -Program $fullPath -Action Block -Enabled True -Profile Any -ErrorAction Stop | Out-Null
     } else {
         foreach ($existingName in @($legacyRuleName, $outRuleName, $inRuleName)) {
             Get-NetFirewallRule -Name $existingName -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction Stop
         }
     }
 } catch {
-    Show-FirewallError -Message "No se pudo completar la accion de Firewall ($Action): $($_.Exception.Message)"
+    Show-FirewallError -Message (Get-FirewallText -Key 'firewall.err_action_failed' -Fallback 'No se pudo completar la accion de Firewall ({0}): {1}' -FormatArgs @($Action, $_.Exception.Message))
 }

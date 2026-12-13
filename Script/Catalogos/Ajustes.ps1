@@ -195,33 +195,33 @@ $script:SystemTweaks = @(
             # Verificacion ligera de caracteristicas (evitamos cargar todo DISM si es posible)
             # Buscamos servicios clave de WSL/Hyper-V
             if (Get-Service "LxssManager" -ErrorAction SilentlyContinue) { 
-                $conflictList += "Subsistema Linux (WSL2)"
+                $conflictList += (Get-AegisString 'catalog.tweak_msgs.vbs_conflict_wsl')
                 $hasConflict = $true
             }
             if ((Get-WindowsOptionalFeature -Online -FeatureName "Containers" -ErrorAction SilentlyContinue).State -eq 'Enabled') {
-                $conflictList += "Docker / Contenedores"
+                $conflictList += (Get-AegisString 'catalog.tweak_msgs.vbs_conflict_docker')
                 $hasConflict = $true
             }
 
             # 2. Advertencia si se detectan conflictos
             if ($hasConflict) {
                 Add-Type -AssemblyName System.Windows.Forms
-                $msg = "ADVERTENCIA: Se han detectado componentes activos de virtualizacion:`n`n - " + ($conflictList -join "`n - ") + "`n`nSi desactivas VBS, estas herramientas DEJARAN DE FUNCIONAR.`n¿Deseas continuar de todos modos para priorizar el rendimiento en juegos?"
-                $warn = [System.Windows.Forms.MessageBox]::Show($msg, "Conflicto de Virtualizacion", [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning)
+                $msg = Get-AegisString 'catalog.tweak_msgs.vbs_warn_msg' ($conflictList -join "`n - ")
+                $warn = [System.Windows.Forms.MessageBox]::Show($msg, (Get-AegisString 'catalog.tweak_msgs.vbs_warn_title'), [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning)
                 
                 if ($warn -ne 'Yes') {
-                    Write-Warning "Operacion cancelada para proteger WSL/Docker."
+                    Write-Warning (Get-AegisString 'catalog.tweak_msgs.vbs_cancelled')
                     throw 'AEGIS_CANCELLED'
                 }
             }
 
             # 3. Ejecucion
             Invoke-AegisNativeProcess -FilePath 'bcdedit.exe' -ArgumentList @('/set','hypervisorlaunchtype','off') -TimeoutSeconds 60 -ValidExitCodes @(0) | Out-Null
-            Write-Host "VBS desactivado. Reinicia para ganar rendimiento." -ForegroundColor Green
+            Write-Host (Get-AegisString 'catalog.tweak_msgs.vbs_disabled_ok') -ForegroundColor Green
         }
         DisableCommand = { 
             Invoke-AegisNativeProcess -FilePath 'bcdedit.exe' -ArgumentList @('/set','hypervisorlaunchtype','Auto') -TimeoutSeconds 60 -ValidExitCodes @(0) | Out-Null
-            Write-Host "VBS/Hipervisor reactivado (Auto). Reinicia para recuperar WSL/Docker." -ForegroundColor Green
+            Write-Host (Get-AegisString 'catalog.tweak_msgs.vbs_enabled_ok') -ForegroundColor Green
         }
         CheckCommand   = {
 			$result = Invoke-AegisNativeProcess -FilePath 'bcdedit.exe' -ArgumentList @('/enum','{current}') -TimeoutSeconds 60 -ValidExitCodes @(0)
@@ -285,13 +285,13 @@ $script:SystemTweaks = @(
         RiskLevel      = "High"
         SnapshotCommand = {
             $result = Invoke-AegisNativeProcess -FilePath 'powercfg.exe' -ArgumentList @('/getactivescheme') -TimeoutSeconds 30 -ValidExitCodes @(0)
-            if ($result.StdOut -notmatch '(?i)\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b') { throw 'No se pudo identificar el plan de energia activo.' }
+            if ($result.StdOut -notmatch '(?i)\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b') { throw (Get-AegisString 'catalog.tweak_msgs.power_err_no_active_scheme') }
             [ordered]@{ ActiveScheme=$matches[0] }
         }
         RestoreCommand = {
             param($snapshot)
             $scheme = [string]$snapshot.ActiveScheme
-            if ($scheme -notmatch '^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$') { throw 'GUID de energia no valido en el respaldo.' }
+            if ($scheme -notmatch '^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$') { throw (Get-AegisString 'catalog.tweak_msgs.power_err_invalid_backup_guid') }
             Invoke-AegisNativeProcess -FilePath 'powercfg.exe' -ArgumentList @('/setactive',$scheme) -TimeoutSeconds 30 -ValidExitCodes @(0) | Out-Null
         }
         EnableCommand  = {
@@ -309,11 +309,11 @@ $script:SystemTweaks = @(
             if ($isPortable) {
                 # Requiere cargar WinForms si no esta cargado (normalmente ya lo esta por el menu padre)
                 Add-Type -AssemblyName System.Windows.Forms
-                $msg = "Se ha detectado que este equipo es un PORTaTIL.`n`nActivar el modo 'Maximo Rendimiento' impedira que el procesador reduzca su velocidad, lo que causara:`n- Drenaje rapido de bateria.`n- Mayor temperatura (riesgo en mochilas).`n`n¿Estas seguro de querer activarlo?"
-                $warn = [System.Windows.Forms.MessageBox]::Show($msg, "Advertencia de Energia", [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning)
+                $msg = Get-AegisString 'catalog.tweak_msgs.power_laptop_warn_msg'
+                $warn = [System.Windows.Forms.MessageBox]::Show($msg, (Get-AegisString 'catalog.tweak_msgs.power_warn_title'), [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning)
                 
                 if ($warn -ne 'Yes') { 
-                    Write-Warning "Activacion cancelada por el usuario (Proteccion de Portatil)."
+                    Write-Warning (Get-AegisString 'catalog.tweak_msgs.power_laptop_cancelled')
                     throw 'AEGIS_CANCELLED'
                 }
             }
@@ -337,17 +337,17 @@ $script:SystemTweaks = @(
                 if ($dupResult.StdOut -match '(?i)\b([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\b') {
                     $targetGuid = $matches[1]
                 } else {
-                    throw "No se pudo obtener el GUID del nuevo plan de Maximo Rendimiento."
+                    throw (Get-AegisString 'catalog.tweak_msgs.power_err_no_guid')
                 }
             }
             Invoke-AegisNativeProcess -FilePath 'powercfg.exe' -ArgumentList @('/setactive', $targetGuid) -TimeoutSeconds 30 -ValidExitCodes @(0) | Out-Null
-            Write-Host "Plan de Maximo Rendimiento Activado ($targetGuid)."
+            Write-Host (Get-AegisString 'catalog.tweak_msgs.power_enabled_ok' $targetGuid)
         }
         DisableCommand = {
             # Volver a Equilibrado (Balanced)
             $balancedPlanGuid = "381b4222-f694-41f0-9685-ff5bb260df2e"
             Invoke-AegisNativeProcess -FilePath 'powercfg.exe' -ArgumentList @('/setactive',$balancedPlanGuid) -TimeoutSeconds 30 -ValidExitCodes @(0) | Out-Null
-            Write-Host "Restaurado a Plan Equilibrado."
+            Write-Host (Get-AegisString 'catalog.tweak_msgs.power_restored_balanced')
         }
         CheckCommand   = {
             $ultimateTemplateGuid = "e9a42b02-d5df-448d-aa00-03f14749eb61"
@@ -370,20 +370,20 @@ $script:SystemTweaks = @(
 
             # 2. Condicion de Seguridad: Minimo 8 GB requeridos
             if ($totalRamGB -lt 8) {
-                Write-Warning "Este ajuste requiere al menos 8 GB de RAM para ser seguro."
-                Write-Warning "Tu sistema tiene ${totalRamGB} GB. Activar esto podria ralentizar tu PC al agotar la memoria."
-                Write-Warning "No se aplicaron cambios."
+                Write-Warning (Get-AegisString 'catalog.tweak_msgs.ntfs_ram_req')
+                Write-Warning (Get-AegisString 'catalog.tweak_msgs.ntfs_ram_low' $totalRamGB)
+                Write-Warning (Get-AegisString 'catalog.tweak_msgs.no_changes_applied')
                 throw 'AEGIS_CANCELLED'
             }
 
             # 3. Aplicar el ajuste si cumple la condicion
             Set-ItemProperty -Path "Registry::HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\FileSystem" -Name "NtfsMemoryUsage" -Value 2 -Type DWord -Force
-            Write-Host "Optimizacion de memoria NTFS activada (Sistema con ${totalRamGB} GB de RAM)." -ForegroundColor Green
+            Write-Host (Get-AegisString 'catalog.tweak_msgs.ntfs_ram_enabled_ok' $totalRamGB) -ForegroundColor Green
         }
         DisableCommand = {
             # Restaurar valor por defecto (1)
             Set-ItemProperty -Path "Registry::HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\FileSystem" -Name "NtfsMemoryUsage" -Value 1 -Type DWord -Force
-            Write-Host "Restaurado a la configuracion estandar de Windows (Valor: 1)." -ForegroundColor Gray
+            Write-Host (Get-AegisString 'catalog.tweak_msgs.ntfs_ram_restored') -ForegroundColor Gray
         }
         CheckCommand   = {
             $val = (Get-ItemProperty -Path "Registry::HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\FileSystem" -Name "NtfsMemoryUsage" -ErrorAction SilentlyContinue).NtfsMemoryUsage
@@ -403,8 +403,8 @@ $script:SystemTweaks = @(
             $totalRamGB = [math]::Round($ramInfo.TotalPhysicalMemory / 1GB)
 
             if ($totalRamGB -lt 8) {
-                Write-Warning "Tu sistema tiene $totalRamGB GB de RAM. Se requieren 8 GB+ para forzar el Kernel en RAM."
-                Write-Warning "Ajuste omitido para evitar inestabilidad."
+                Write-Warning (Get-AegisString 'catalog.tweak_msgs.kernel_ram_low' $totalRamGB)
+                Write-Warning (Get-AegisString 'catalog.tweak_msgs.kernel_ram_skipped')
                 throw 'AEGIS_CANCELLED'
             }
 
@@ -418,7 +418,7 @@ $script:SystemTweaks = @(
             # Esto asegura que la RAM se use para tus apps y no se desperdicie en caché de archivos excesiva.
             Set-ItemProperty -Path $memPath -Name "LargeSystemCache" -Value 0 -Type DWord -Force
 
-            Write-Host "Gestion de memoria optimizada (Kernel en RAM activo)." -ForegroundColor Green
+            Write-Host (Get-AegisString 'catalog.tweak_msgs.kernel_ram_enabled_ok') -ForegroundColor Green
         }
         DisableCommand = {
             $memPath = "Registry::HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management"
@@ -495,22 +495,22 @@ $script:SystemTweaks = @(
             # 2. Valla de Seguridad para Portatiles
             if ($isPortable) {
                 Add-Type -AssemblyName System.Windows.Forms
-                $msg = "Se ha detectado que este equipo es un PORTATIL.`n`nDesactivar la hibernacion eliminara la funcion de 'Hibernar en Bateria Critica'.`nSi la bateria se agota durante la suspension, perderas los datos no guardados.`n`n¿Estas seguro de querer desactivarla para liberar espacio?"
-                $warn = [System.Windows.Forms.MessageBox]::Show($msg, "Advertencia de Seguridad", [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning)
+                $msg = Get-AegisString 'catalog.tweak_msgs.hibernate_laptop_warn_msg'
+                $warn = [System.Windows.Forms.MessageBox]::Show($msg, (Get-AegisString 'catalog.tweak_msgs.security_warn_title'), [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning)
                 
                 if ($warn -ne 'Yes') { 
-                    Write-Warning "Operacion cancelada por el usuario (Proteccion de Portatil)."
+                    Write-Warning (Get-AegisString 'catalog.tweak_msgs.laptop_cancelled')
                     throw 'AEGIS_CANCELLED'
                 }
             }
 
             # 3. Ejecucion (Si es escritorio o el usuario acepto el riesgo)
             Invoke-AegisNativeProcess -FilePath 'powercfg.exe' -ArgumentList @('/hibernate','off') -TimeoutSeconds 60 -ValidExitCodes @(0) | Out-Null
-            Write-Host "Hibernacion desactivada y hiberfil.sys eliminado." -ForegroundColor Green
+            Write-Host (Get-AegisString 'catalog.tweak_msgs.hibernate_disabled_ok') -ForegroundColor Green
         }
         DisableCommand = { 
             Invoke-AegisNativeProcess -FilePath 'powercfg.exe' -ArgumentList @('/hibernate','on') -TimeoutSeconds 60 -ValidExitCodes @(0) | Out-Null
-            Write-Host "Hibernacion reactivada." -ForegroundColor Green
+            Write-Host (Get-AegisString 'catalog.tweak_msgs.hibernate_enabled_ok') -ForegroundColor Green
         }
         CheckCommand   = {
             $status = Get-ItemProperty -Path "Registry::HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Power" -Name "HibernateEnabled" -ErrorAction SilentlyContinue
@@ -692,8 +692,8 @@ $script:SystemTweaks = @(
             } catch {}
             if ($isPortable) {
                 Add-Type -AssemblyName System.Windows.Forms
-                $msg = "Se ha detectado que este equipo es un PORTATIL.`n`nDesactivar Power Throttling aumentara el consumo de bateria y temperatura.`n¿Deseas continuar de todos modos?"
-                if ([System.Windows.Forms.MessageBox]::Show($msg, "Advertencia de Energia", [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning) -ne 'Yes') {
+                $msg = Get-AegisString 'catalog.tweak_msgs.power_throttling_laptop_warn_msg'
+                if ([System.Windows.Forms.MessageBox]::Show($msg, (Get-AegisString 'catalog.tweak_msgs.power_warn_title'), [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning) -ne 'Yes') {
                     throw 'AEGIS_CANCELLED'
                 }
             }
@@ -752,7 +752,7 @@ $script:SystemTweaks = @(
         RestoreCommand = {
             param($snapshot)
             if (-not $snapshot -or [string]$snapshot.State -notin @('Enabled', 'Disabled')) {
-                throw 'El respaldo no contiene un estado valido de Almacenamiento Reservado; se cancela la restauracion para evitar cambios a ciegas.'
+                throw (Get-AegisString 'catalog.tweak_msgs.reserved_storage_err_invalid_backup')
             }
             Set-AegisReservedStorageState -State ([string]$snapshot.State)
         }
@@ -821,7 +821,7 @@ $script:SystemTweaks = @(
         EnableCommand  = {
             $currentBuild = [Environment]::OSVersion.Version.Build
             if ($currentBuild -lt 22000) {
-                Write-Warning "Este ajuste es exclusivo para Windows 11."
+                Write-Warning (Get-AegisString 'catalog.tweak_msgs.win11_only')
                 throw 'AEGIS_CANCELLED'
             }
             Set-ItemProperty -Path "Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name "TaskbarAl" -Value 0 -Type DWord -Force
@@ -1285,11 +1285,11 @@ $script:SystemTweaks = @(
         Method         = "Command"
         EnableCommand  = {
 			if ((Get-Service -Name "WinDefend" -ErrorAction SilentlyContinue).Status -ne 'Running')
-			{ Write-Warning "Windows Defender no esta activo.";
+			{ Write-Warning (Get-AegisString 'catalog.tweak_msgs.defender_not_running');
 			return };
 			Set-MpPreference -EnableControlledFolderAccess Enabled }
         DisableCommand = { if ((Get-Service -Name "WinDefend" -ErrorAction SilentlyContinue).Status -ne 'Running')
-		{ Write-Warning "Windows Defender no esta activo.";
+		{ Write-Warning (Get-AegisString 'catalog.tweak_msgs.defender_not_running');
 		return };
 		Set-MpPreference -EnableControlledFolderAccess Disabled }
         CheckCommand   = {
@@ -1310,11 +1310,11 @@ $script:SystemTweaks = @(
             $feat = Get-WindowsOptionalFeature -Online -FeatureName $featName -ErrorAction SilentlyContinue
             
             if ($feat -and $feat.State -eq 'Enabled') {
-                Write-Host "   - Desactivando SMBv1..." -ForegroundColor Yellow
+                Write-Host (Get-AegisString 'catalog.tweak_msgs.smbv1_disabling') -ForegroundColor Yellow
                 Disable-WindowsOptionalFeature -Online -FeatureName $featName -NoRestart -ErrorAction Stop | Out-Null
-                Write-Host "   - SMBv1 Desactivado." -ForegroundColor Green
+                Write-Host (Get-AegisString 'catalog.tweak_msgs.smbv1_disabled') -ForegroundColor Green
             } else {
-                Write-Host "   - SMBv1 ya estaba desactivado o no existe." -ForegroundColor Gray
+                Write-Host (Get-AegisString 'catalog.tweak_msgs.smbv1_already_disabled') -ForegroundColor Gray
             }
         }
         DisableCommand = { 
@@ -1322,7 +1322,7 @@ $script:SystemTweaks = @(
             try {
                 Enable-WindowsOptionalFeature -Online -FeatureName "SMB1Protocol" -NoRestart -ErrorAction Stop | Out-Null
             } catch {
-                Write-Warning "No se pudo reactivar SMBv1. Puede que Windows ya no soporte esta caracteristica."
+                Write-Warning (Get-AegisString 'catalog.tweak_msgs.smbv1_reenable_warn')
             }
         }
         CheckCommand   = {
@@ -1350,7 +1350,7 @@ $script:SystemTweaks = @(
                 $feat = Get-WindowsOptionalFeature -Online -FeatureName $name -ErrorAction SilentlyContinue
                 
                 if ($feat -and $feat.State -eq 'Enabled') {
-                    Write-Host "   - Deshabilitando $name..." -ForegroundColor Yellow
+                    Write-Host (Get-AegisString 'catalog.tweak_msgs.psv2_disabling' $name) -ForegroundColor Yellow
                     Disable-WindowsOptionalFeature -Online -FeatureName $name -NoRestart -ErrorAction SilentlyContinue | Out-Null
                 }
             }
@@ -1361,7 +1361,7 @@ $script:SystemTweaks = @(
                 Enable-WindowsOptionalFeature -Online -FeatureName "MicrosoftWindowsPowerShellV2Root" -NoRestart -ErrorAction Stop | Out-Null
                 Enable-WindowsOptionalFeature -Online -FeatureName "MicrosoftWindowsPowerShellV2" -NoRestart -ErrorAction Stop | Out-Null
             } catch {
-                Write-Warning "No se pudo reactivar PowerShell 2.0. Es posible que los archivos fuente ya no existan en esta version de Windows."
+                Write-Warning (Get-AegisString 'catalog.tweak_msgs.psv2_reenable_warn')
             }
         }
         CheckCommand   = {
@@ -1456,14 +1456,14 @@ $script:SystemTweaks = @(
         Method         = "Command"
         EnableCommand  = {
             if ((Get-Service -Name "WinDefend" -ErrorAction SilentlyContinue).Status -ne 'Running') {
-                Write-Warning "Windows Defender no esta activo."
+                Write-Warning (Get-AegisString 'catalog.tweak_msgs.defender_not_running')
                 return
             }
             Set-MpPreference -PUAProtection Enabled -ErrorAction Stop
         }
         DisableCommand = {
             if ((Get-Service -Name "WinDefend" -ErrorAction SilentlyContinue).Status -ne 'Running') {
-                Write-Warning "Windows Defender no esta activo."
+                Write-Warning (Get-AegisString 'catalog.tweak_msgs.defender_not_running')
                 return
             }
             Set-MpPreference -PUAProtection Disabled -ErrorAction Stop
@@ -2036,11 +2036,11 @@ $script:SystemTweaks = @(
             # 2. Valla de Seguridad
             if ($isPortable) {
                 Add-Type -AssemblyName System.Windows.Forms
-                $msg = "Se ha detectado que este equipo es un PORTATIL.`n`nDesactivar la pantalla de bloqueo aumenta el riesgo de:`n- Pulsaciones accidentales si el equipo se despierta en una mochila.`n- Menor privacidad al abrir la tapa en lugares publicos.`n`n¿Estas seguro de continuar?"
-                $warn = [System.Windows.Forms.MessageBox]::Show($msg, "Advertencia de Privacidad", [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning)
+                $msg = Get-AegisString 'catalog.tweak_msgs.lockscreen_laptop_warn_msg'
+                $warn = [System.Windows.Forms.MessageBox]::Show($msg, (Get-AegisString 'catalog.tweak_msgs.privacy_warn_title'), [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning)
                 
                 if ($warn -ne 'Yes') { 
-                    Write-Warning "Operacion cancelada por el usuario (Proteccion de Portatil)."
+                    Write-Warning (Get-AegisString 'catalog.tweak_msgs.laptop_cancelled')
                     throw 'AEGIS_CANCELLED'
                 }
             }
@@ -2049,7 +2049,7 @@ $script:SystemTweaks = @(
             $path = "Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\Personalization"
             if (-not (Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
             Set-ItemProperty -Path $path -Name "NoLockScreen" -Value 1 -Type DWord -Force
-            Write-Host "Pantalla de bloqueo deshabilitada." -ForegroundColor Green
+            Write-Host (Get-AegisString 'catalog.tweak_msgs.lockscreen_disabled_ok') -ForegroundColor Green
         }
         DisableCommand = {
             $path = "Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\Personalization"
@@ -2073,8 +2073,8 @@ $script:SystemTweaks = @(
             # 1. Verificacion de Version: Windows 11 comienza en la Build 22000
             $currentBuild = [Environment]::OSVersion.Version.Build
             if ($currentBuild -lt 22000) {
-                Write-Warning "Este ajuste es exclusivo para Windows 11."
-                Write-Warning "Tu version actual (Build $currentBuild) ya utiliza el menu clasico nativamente."
+                Write-Warning (Get-AegisString 'catalog.tweak_msgs.win11_only')
+                Write-Warning (Get-AegisString 'catalog.tweak_msgs.win11_classic_already_native' $currentBuild)
                 return
             }
 
@@ -2084,7 +2084,7 @@ $script:SystemTweaks = @(
             
             # El truco consiste en que la clave (Default) debe estar vacia (String vacio), no nula.
             Set-ItemProperty -Path $regPath -Name '(Default)' -Value '' -Force
-            Write-Host "Menu clasico de Windows 11 activado." -ForegroundColor Green
+            Write-Host (Get-AegisString 'catalog.tweak_msgs.win11_classic_enabled_ok') -ForegroundColor Green
         }
         DisableCommand = {
             # Borrar la clave restaura el menu moderno de Windows 11
@@ -2105,13 +2105,13 @@ $script:SystemTweaks = @(
         EnableCommand  = {
             $keyPath = "Registry::HKEY_CLASSES_ROOT\exefile\shell\blockinfirewall"
             New-Item -Path $keyPath -Force | Out-Null
-            Set-ItemProperty -Path $keyPath -Name "(Default)" -Value "Bloquear en Firewall"
+            Set-ItemProperty -Path $keyPath -Name "(Default)" -Value (Get-AegisString 'catalog.tweak_msgs.ctx_firewall_block')
             Set-ItemProperty -Path $keyPath -Name "Icon" -Value "firewall.cpl"
             Set-ItemProperty -Path $keyPath -Name "HasLUAShield" -Value ""
             $commandPath = "$keyPath\command"
             New-Item -Path $commandPath -Force | Out-Null
             $helperPath = Join-Path $script:AegisScriptRoot 'Invoke-AegisFirewallAction.ps1'
-            if (-not (Test-Path -LiteralPath $helperPath)) { throw 'No se encontro el auxiliar seguro de Firewall.' }
+            if (-not (Test-Path -LiteralPath $helperPath)) { throw (Get-AegisString 'catalog.tweak_msgs.firewall_helper_missing') }
             $command = "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$helperPath`" -Action Block -Program `"%1`""
             Set-ItemProperty -Path $commandPath -Name "(Default)" -Value $command
         }
@@ -2131,7 +2131,7 @@ $script:SystemTweaks = @(
         EnableCommand  = {
             $keyPath = "Registry::HKEY_CLASSES_ROOT\exefile\shell\removefromfirewall"
             New-Item -Path $keyPath -Force | Out-Null
-            Set-ItemProperty -Path $keyPath -Name "(Default)" -Value "Restaurar acceso a Internet (Desbloquear)"
+            Set-ItemProperty -Path $keyPath -Name "(Default)" -Value (Get-AegisString 'catalog.tweak_msgs.ctx_firewall_unblock')
             Set-ItemProperty -Path $keyPath -Name "Icon" -Value "firewall.cpl"
             Set-ItemProperty -Path $keyPath -Name "HasLUAShield" -Value ""
             
@@ -2139,7 +2139,7 @@ $script:SystemTweaks = @(
             New-Item -Path $commandPath -Force | Out-Null
             
             $helperPath = Join-Path $script:AegisScriptRoot 'Invoke-AegisFirewallAction.ps1'
-            if (-not (Test-Path -LiteralPath $helperPath)) { throw 'No se encontro el auxiliar seguro de Firewall.' }
+            if (-not (Test-Path -LiteralPath $helperPath)) { throw (Get-AegisString 'catalog.tweak_msgs.firewall_helper_missing') }
             $command = "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$helperPath`" -Action Unblock -Program `"%1`""
             Set-ItemProperty -Path $commandPath -Name "(Default)" -Value $command
         }
@@ -2171,7 +2171,7 @@ $script:SystemTweaks = @(
         EnableCommand  = {
             $keyPath = "Registry::HKEY_CLASSES_ROOT\AllFilesystemObjects\shell\CopyPath"
             if (-not (Test-Path $keyPath)) { New-Item -Path $keyPath -Force | Out-Null }
-            Set-ItemProperty -Path $keyPath -Name "(Default)" -Value "Copiar Ruta de Acceso"
+            Set-ItemProperty -Path $keyPath -Name "(Default)" -Value (Get-AegisString 'catalog.tweak_msgs.ctx_copy_path')
             Set-ItemProperty -Path $keyPath -Name "Icon" -Value "imageres.dll,-5302"
             $commandPath = Join-Path -Path $keyPath -ChildPath "command"
             if (-not (Test-Path $commandPath)) { New-Item -Path $commandPath -Force | Out-Null }
@@ -2498,7 +2498,7 @@ $script:SystemTweaks = @(
         RestoreCommand = {
             param($snapshot)
             Restore-AegisRegistryValuesSnapshot -Values @($snapshot)
-            Write-Warning 'Se restauro la directiva previa. Si OneDrive fue desinstalado, debes reinstalarlo para recuperar el cliente.'
+            Write-Warning (Get-AegisString 'catalog.tweak_msgs.onedrive_restore_warn')
         }
         EnableCommand  = {
             $policyPath = "Registry::HKEY_LOCAL_MACHINE\Software\Policies\Microsoft\Windows\OneDrive"
@@ -2528,21 +2528,21 @@ $script:SystemTweaks = @(
             }
 
             if ($installerPath) {
-                Write-Host "   - Desinstalador encontrado en: $installerPath" -ForegroundColor Cyan
+                Write-Host (Get-AegisString 'catalog.tweak_msgs.onedrive_uninstaller_found' $installerPath) -ForegroundColor Cyan
                 $result = Invoke-AegisNativeProcess -FilePath $installerPath -ArgumentList @('/uninstall') -TimeoutSeconds 900 -ValidExitCodes @(0,1641,3010)
-                Write-Host "   - Desinstalador finalizado con codigo $($result.ExitCode)." -ForegroundColor Gray
+                Write-Host (Get-AegisString 'catalog.tweak_msgs.onedrive_uninstaller_done' $result.ExitCode) -ForegroundColor Gray
             } else {
-                throw "No se encontro el desinstalador oficial; no se realizara una limpieza manual que pueda borrar datos."
+                throw (Get-AegisString 'catalog.tweak_msgs.onedrive_uninstaller_missing')
             }
-            Write-Host "   - Los archivos de usuario y la carpeta OneDrive se conservaron." -ForegroundColor Green
+            Write-Host (Get-AegisString 'catalog.tweak_msgs.onedrive_data_preserved') -ForegroundColor Green
         }
         DisableCommand = { 
             # Para reactivar, eliminamos la directiva que lo bloquea
             $policyPath = "Registry::HKEY_LOCAL_MACHINE\Software\Policies\Microsoft\Windows\OneDrive"
             if (Test-Path $policyPath) { Remove-ItemProperty -Path $policyPath -Name "DisableFileSyncNGSC" -Force -ErrorAction SilentlyContinue }
             
-            Write-Warning "La directiva de bloqueo ha sido eliminada."
-            Write-Warning "Debes descargar e instalar OneDrive manualmente desde el sitio web de Microsoft para recuperarlo." 
+            Write-Warning (Get-AegisString 'catalog.tweak_msgs.onedrive_policy_removed')
+            Write-Warning (Get-AegisString 'catalog.tweak_msgs.onedrive_reinstall_manual')
         }
         CheckCommand   = {
             # Se considera "Activado" (es decir, el Tweak aplicado y OneDrive eliminado) si la directiva existe

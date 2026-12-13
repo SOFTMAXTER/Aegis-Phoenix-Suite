@@ -44,7 +44,7 @@ function Show-DriverMenu {
 
     # --- 1. CONFIGURACION DEL FORMULARIO ---
     $form = New-Object System.Windows.Forms.Form
-    $form.Text = "Aegis Phoenix - Administrador de Controladores (Drivers)"
+    $form.Text = Get-AegisString 'drivers.form_title'
     $form.Size = New-Object System.Drawing.Size(1050, 750)
     $form.StartPosition = "CenterScreen"
     $form.FormBorderStyle = "FixedDialog"
@@ -54,14 +54,14 @@ function Show-DriverMenu {
 
     # --- 2. PANEL SUPERIOR (FILTROS) ---
     $lblInfo = New-Object System.Windows.Forms.Label
-    $lblInfo.Text = "Repositorio de Drivers (Driver Store)"
+    $lblInfo.Text = Get-AegisString 'drivers.lbl_store'
     $lblInfo.Location = New-Object System.Drawing.Point(20, 15)
     $lblInfo.AutoSize = $true
     $lblInfo.Font = New-Object System.Drawing.Font("Segoe UI", 12, [System.Drawing.FontStyle]::Bold)
     $form.Controls.Add($lblInfo)
 
     $lblSearch = New-Object System.Windows.Forms.Label
-    $lblSearch.Text = "Filtrar:"
+    $lblSearch.Text = Get-AegisString 'drivers.lbl_filter'
     $lblSearch.Location = New-Object System.Drawing.Point(350, 23)
     $lblSearch.AutoSize = $true
     $lblSearch.Font = New-Object System.Drawing.Font("Segoe UI", 10, [System.Drawing.FontStyle]::Bold)
@@ -76,14 +76,14 @@ function Show-DriverMenu {
     $form.Controls.Add($txtSearch)
 
     $chkShowMS = New-Object System.Windows.Forms.CheckBox
-    $chkShowMS.Text = "Mostrar Microsoft"
+    $chkShowMS.Text = Get-AegisString 'drivers.chk_show_ms'
     $chkShowMS.Location = New-Object System.Drawing.Point(730, 20)
     $chkShowMS.AutoSize = $true
     $chkShowMS.ForeColor = [System.Drawing.Color]::Silver
     $form.Controls.Add($chkShowMS)
 
     $btnRefresh = New-Object System.Windows.Forms.Button
-    $btnRefresh.Text = "Refrescar"
+    $btnRefresh.Text = Get-AegisString 'drivers.btn_refresh'
     $btnRefresh.Location = New-Object System.Drawing.Point(880, 15)
     $btnRefresh.Size = New-Object System.Drawing.Size(130, 30)
     $btnRefresh.BackColor = [System.Drawing.Color]::FromArgb(60, 60, 60)
@@ -127,35 +127,35 @@ function Show-DriverMenu {
     $grid.Columns.Add($colCheck) | Out-Null
 
     $colInf = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
-    $colInf.HeaderText = "Archivo INF"
+    $colInf.HeaderText = Get-AegisString 'drivers.col_inf'
     $colInf.Name = "InfName"
     $colInf.Width = 100
     $colInf.ReadOnly = $true
     $grid.Columns.Add($colInf) | Out-Null
 
     $colProv = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
-    $colProv.HeaderText = "Fabricante (Provider)"
+    $colProv.HeaderText = Get-AegisString 'drivers.col_provider'
     $colProv.Name = "Provider"
     $colProv.Width = 200
     $colProv.ReadOnly = $true
     $grid.Columns.Add($colProv) | Out-Null
 
     $colClass = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
-    $colClass.HeaderText = "Clase de Dispositivo"
+    $colClass.HeaderText = Get-AegisString 'drivers.col_class'
     $colClass.Name = "Class"
     $colClass.Width = 150
     $colClass.ReadOnly = $true
     $grid.Columns.Add($colClass) | Out-Null
 
     $colVer = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
-    $colVer.HeaderText = "Version"
+    $colVer.HeaderText = Get-AegisString 'drivers.col_version'
     $colVer.Name = "Version"
     $colVer.Width = 100
     $colVer.ReadOnly = $true
     $grid.Columns.Add($colVer) | Out-Null
 
     $colDate = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
-    $colDate.HeaderText = "Fecha"
+    $colDate.HeaderText = Get-AegisString 'drivers.col_date'
     $colDate.Name = "Date"
     $colDate.Width = 100
     $colDate.ReadOnly = $true
@@ -165,14 +165,14 @@ function Show-DriverMenu {
 
     # --- 4. PANEL DE DETALLES ---
     $grpDet = New-Object System.Windows.Forms.GroupBox
-    $grpDet.Text = "Informacion Detallada"
+    $grpDet.Text = Get-AegisString 'drivers.grp_details'
     $grpDet.ForeColor = [System.Drawing.Color]::Silver
     $grpDet.Location = New-Object System.Drawing.Point(20, 490)
     $grpDet.Size = New-Object System.Drawing.Size(990, 70)
     $form.Controls.Add($grpDet)
 
     $lblDetailPath = New-Object System.Windows.Forms.Label
-    $lblDetailPath.Text = "Selecciona un driver para ver detalles..."
+    $lblDetailPath.Text = Get-AegisString 'drivers.lbl_detail_prompt'
     $lblDetailPath.Location = New-Object System.Drawing.Point(15, 25)
     $lblDetailPath.AutoSize = $true
     $lblDetailPath.ForeColor = [System.Drawing.Color]::Cyan
@@ -187,7 +187,7 @@ function Show-DriverMenu {
     $form.Controls.Add($progressBar)
 
     $lblStatus = New-Object System.Windows.Forms.Label
-    $lblStatus.Text = "Listo."
+    $lblStatus.Text = Get-AegisString 'drivers.status_ready'
     $lblStatus.Location = New-Object System.Drawing.Point(20, 590)
     $lblStatus.AutoSize = $true
     $lblStatus.ForeColor = [System.Drawing.Color]::Yellow
@@ -195,7 +195,7 @@ function Show-DriverMenu {
 
     # --- 6. BOTONES DE ACCION ---
     $btnSelectAll = New-Object System.Windows.Forms.Button
-    $btnSelectAll.Text = "Todo"
+    $btnSelectAll.Text = Get-AegisString 'drivers.btn_select_all'
     $btnSelectAll.Location = New-Object System.Drawing.Point(20, 620)
     $btnSelectAll.Size = New-Object System.Drawing.Size(60, 40)
     $btnSelectAll.BackColor = [System.Drawing.Color]::FromArgb(60, 60, 60)
@@ -203,7 +203,7 @@ function Show-DriverMenu {
     $form.Controls.Add($btnSelectAll)
 
     $btnBackup = New-Object System.Windows.Forms.Button
-    $btnBackup.Text = "EXPORTAR (Backup)"
+    $btnBackup.Text = Get-AegisString 'drivers.btn_export'
     $btnBackup.Location = New-Object System.Drawing.Point(90, 620)
     $btnBackup.Size = New-Object System.Drawing.Size(250, 40)
     $btnBackup.BackColor = [System.Drawing.Color]::SeaGreen
@@ -213,7 +213,7 @@ function Show-DriverMenu {
     $form.Controls.Add($btnBackup)
 
     $btnRestore = New-Object System.Windows.Forms.Button
-    $btnRestore.Text = "INSTALAR (Restaurar)"
+    $btnRestore.Text = Get-AegisString 'drivers.btn_restore'
     $btnRestore.Location = New-Object System.Drawing.Point(350, 620)
     $btnRestore.Size = New-Object System.Drawing.Size(250, 40)
     $btnRestore.BackColor = [System.Drawing.Color]::FromArgb(70, 70, 70)
@@ -223,7 +223,7 @@ function Show-DriverMenu {
     $form.Controls.Add($btnRestore)
 
     $btnDelete = New-Object System.Windows.Forms.Button
-    $btnDelete.Text = "ELIMINAR (Limpiar)"
+    $btnDelete.Text = Get-AegisString 'drivers.btn_delete'
     $btnDelete.Location = New-Object System.Drawing.Point(610, 620)
     $btnDelete.Size = New-Object System.Drawing.Size(200, 40)
     $btnDelete.BackColor = [System.Drawing.Color]::Maroon
@@ -234,7 +234,7 @@ function Show-DriverMenu {
 
     # Checkbox para Forzar Instalacion
     $chkForce = New-Object System.Windows.Forms.CheckBox
-    $chkForce.Text = "Forzar eliminacion (/force)"
+    $chkForce.Text = Get-AegisString 'drivers.chk_force'
     $chkForce.Location = New-Object System.Drawing.Point(830, 620)
     $chkForce.Width = 150
     $chkForce.ForeColor = [System.Drawing.Color]::Salmon
@@ -305,7 +305,7 @@ function Show-DriverMenu {
 
     # --- LOGICA: ESCANEAR SISTEMA (Lento) ---
     $ScanDrivers = {
-        $lblStatus.Text = "Escaneando Driver Store... (Esto puede tardar)"
+        $lblStatus.Text = Get-AegisString 'drivers.status_scanning'
         $lblStatus.ForeColor = [System.Drawing.Color]::Yellow
         & $SetBusy -Busy $true
         $progressBar.Style = "Marquee"
@@ -316,10 +316,10 @@ function Show-DriverMenu {
 
         try {
             $driverState.Cache = @(Get-WindowsDriver -Online -ErrorAction Stop)
-            $lblStatus.Text = "Drivers cargados: $($driverState.Cache.Count)"
+            $lblStatus.Text = Get-AegisString 'drivers.status_loaded' $driverState.Cache.Count
             $lblStatus.ForeColor = [System.Drawing.Color]::LightGreen
         } catch {
-            $lblStatus.Text = "Error al leer drivers: $_"
+            $lblStatus.Text = Get-AegisString 'drivers.status_read_error' $_
             $lblStatus.ForeColor = [System.Drawing.Color]::Salmon
             $driverState.Cache = @()
         } finally {
@@ -341,7 +341,7 @@ function Show-DriverMenu {
     $grid.Add_SelectionChanged({
         if ($grid.SelectedRows.Count -gt 0 -and $null -ne $grid.SelectedRows[0].Tag) {
             $d = $grid.SelectedRows[0].Tag
-            $lblDetailPath.Text = "Origen: $($d.OriginalFileName) | Firmado por: $($d.SignerName)"
+            $lblDetailPath.Text = Get-AegisString 'drivers.detail_origin_signer' $d.OriginalFileName $d.SignerName
         }
     })
 
@@ -354,10 +354,10 @@ function Show-DriverMenu {
     $btnBackup.Add_Click({
         $grid.EndEdit() | Out-Null
         $targets = @($grid.Rows | Where-Object { $_.Cells[0].Value } | ForEach-Object { $_.Cells["InfName"].Value })
-        if ($targets.Count -eq 0) { [System.Windows.Forms.MessageBox]::Show("Selecciona drivers.", "Aviso", 0, 48) | Out-Null; return }
+        if ($targets.Count -eq 0) { [System.Windows.Forms.MessageBox]::Show((Get-AegisString 'drivers.msg_select_drivers'), (Get-AegisString 'common.notice'), 0, 48) | Out-Null; return }
 
         $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
-        $dlg.Description = "Carpeta de destino"
+        $dlg.Description = Get-AegisString 'drivers.dlg_dest_folder'
         $selectedBackupPath = $null
         try {
             if ($dlg.ShowDialog() -ne 'OK') { return }
@@ -375,7 +375,7 @@ function Show-DriverMenu {
 
         try {
             foreach ($inf in $targets) {
-                $lblStatus.Text = "Exportando ($($cnt + 1)/$($targets.Count)): $inf..."
+                $lblStatus.Text = Get-AegisString 'drivers.status_exporting' ($cnt + 1) $targets.Count $inf
                 $lblStatus.ForeColor = [System.Drawing.Color]::Cyan
                 $form.Refresh()
                 [System.Windows.Forms.Application]::DoEvents()
@@ -398,16 +398,16 @@ function Show-DriverMenu {
             & $SetBusy -Busy $false
         }
         
-        $lblStatus.Text = "Backup finalizado."
+        $lblStatus.Text = Get-AegisString 'drivers.status_backup_done'
         $lblStatus.ForeColor = [System.Drawing.Color]::LightGreen
-        [System.Windows.Forms.MessageBox]::Show("Exportados: $($targets.Count - $errs). Errores: $errs", "Resultado", 0, $(if ($errs -eq 0) { 64 } else { 48 })) | Out-Null
+        [System.Windows.Forms.MessageBox]::Show((Get-AegisString 'drivers.msg_export_result' ($targets.Count - $errs) $errs), (Get-AegisString 'common.result'), 0, $(if ($errs -eq 0) { 64 } else { 48 })) | Out-Null
     })
 
     # --- ACCION: DELETE (NUEVO) ---
     $btnDelete.Add_Click({
         $grid.EndEdit() | Out-Null
         $targets = @($grid.Rows | Where-Object { $_.Cells[0].Value } | ForEach-Object { $_.Tag })
-        if ($targets.Count -eq 0) { [System.Windows.Forms.MessageBox]::Show("Selecciona drivers para eliminar.", "Aviso", 0, 48) | Out-Null; return }
+        if ($targets.Count -eq 0) { [System.Windows.Forms.MessageBox]::Show((Get-AegisString 'drivers.msg_select_delete'), (Get-AegisString 'common.notice'), 0, 48) | Out-Null; return }
 
         $activeInfNames = @{}
         try {
@@ -415,7 +415,7 @@ function Show-DriverMenu {
                 $activeInfNames[([string]$_.InfName).ToLowerInvariant()] = $true
             }
         } catch {
-            [System.Windows.Forms.MessageBox]::Show("No fue posible identificar los drivers vinculados a dispositivos activos. Por seguridad se cancela la eliminacion.`n`n$($_.Exception.Message)", "Comprobacion incompleta", 0, 16) | Out-Null
+            [System.Windows.Forms.MessageBox]::Show((Get-AegisString 'drivers.msg_active_check_failed' $_.Exception.Message), (Get-AegisString 'drivers.title_incomplete_check'), 0, 16) | Out-Null
             return
         }
 
@@ -425,20 +425,20 @@ function Show-DriverMenu {
         })
         if ($blocked.Count -gt 0) {
             $blockedNames = ($blocked | ForEach-Object { "$($_.Driver) [$($_.ClassName)]" }) -join "`n"
-            [System.Windows.Forms.MessageBox]::Show("La seleccion contiene drivers de sistema, integrados o criticos y no se eliminaran:`n`n$blockedNames", "Drivers protegidos", 0, 16) | Out-Null
+            [System.Windows.Forms.MessageBox]::Show((Get-AegisString 'drivers.msg_protected_drivers' $blockedNames), (Get-AegisString 'drivers.title_protected_drivers'), 0, 16) | Out-Null
             return
         }
 
         $activeTargets = @($targets | Where-Object { $activeInfNames.ContainsKey(([string]$_.Driver).ToLowerInvariant()) })
         if ($activeTargets.Count -gt 0 -and -not $chkForce.Checked) {
-            [System.Windows.Forms.MessageBox]::Show("Hay $($activeTargets.Count) drivers asociados a dispositivos presentes. Desmarca esos drivers o activa Forzar tras revisar el riesgo.", "Drivers en uso", 0, 48) | Out-Null
+            [System.Windows.Forms.MessageBox]::Show((Get-AegisString 'drivers.msg_in_use_drivers' $activeTargets.Count), (Get-AegisString 'drivers.title_in_use_drivers'), 0, 48) | Out-Null
             return
         }
 
-        if ([System.Windows.Forms.MessageBox]::Show("PELIGRO: Vas a eliminar $($targets.Count) drivers del almacén del sistema.`n`nSi eliminas un driver en uso, el dispositivo dejará de funcionar.`nEstás seguro?", "Confirmar Eliminación", 4, 48) -ne 'Yes') { return }
+        if ([System.Windows.Forms.MessageBox]::Show((Get-AegisString 'drivers.confirm_delete' $targets.Count), (Get-AegisString 'drivers.title_confirm_delete'), 4, 48) -ne 'Yes') { return }
 
         if ($chkForce.Checked) {
-             if ([System.Windows.Forms.MessageBox]::Show("HAS MARCADO 'FORZAR'.`nEsto eliminará el driver incluso si está en uso.`nConfirmación final?", "PELIGRO EXTREMO", 4, 16) -ne 'Yes') { return }
+             if ([System.Windows.Forms.MessageBox]::Show((Get-AegisString 'drivers.confirm_force_delete'), (Get-AegisString 'drivers.title_extreme_danger'), 4, 16) -ne 'Yes') { return }
         }
 
         & $SetBusy -Busy $true
@@ -462,7 +462,7 @@ function Show-DriverMenu {
             foreach ($driver in $targets) {
                 $bIdx++
                 $inf = [string]$driver.Driver
-                $lblStatus.Text = "Respaldando ($bIdx/$($targets.Count)): $inf..."
+                $lblStatus.Text = Get-AegisString 'drivers.status_backing_up' $bIdx $targets.Count $inf
                 $lblStatus.ForeColor = [System.Drawing.Color]::Yellow
                 $form.Refresh()
                 [System.Windows.Forms.Application]::DoEvents()
@@ -471,7 +471,7 @@ function Show-DriverMenu {
                 New-Item -Path $driverBackup -ItemType Directory -Force -ErrorAction Stop | Out-Null
                 $exportResult = Invoke-AegisNativeProcess -FilePath 'pnputil.exe' -ArgumentList @('/export-driver', $inf, $driverBackup) -TimeoutSeconds 300
                 if (-not (Get-ChildItem -LiteralPath $driverBackup -Filter '*.inf' -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1)) {
-                    throw "PnPUtil no dejo un archivo INF verificable para '$inf'. Se cancela toda la eliminacion."
+                    throw (Get-AegisString 'drivers.err_no_verifiable_inf' $inf)
                 }
                 $results.Add([PSCustomObject]@{ Driver=$inf; Step='Backup'; Success=$true; Output=$exportResult.StdOut.Trim() })
                 $cnt++
@@ -484,7 +484,7 @@ function Show-DriverMenu {
             foreach ($driver in $targets) {
                 $dIdx++
                 $inf = [string]$driver.Driver
-                $lblStatus.Text = "Eliminando ($dIdx/$($targets.Count)): $inf..."
+                $lblStatus.Text = Get-AegisString 'drivers.status_deleting' $dIdx $targets.Count $inf
                 $lblStatus.ForeColor = [System.Drawing.Color]::Cyan
                 $form.Refresh()
                 [System.Windows.Forms.Application]::DoEvents()
@@ -511,7 +511,7 @@ function Show-DriverMenu {
             $results.Add([PSCustomObject]@{ Step='PreflightBackup'; Success=$false; Error=$_.Exception.Message })
             if ($journal) { Complete-AegisOperationJournal -Journal $journal -Status Failed -Results @($results) | Out-Null }
             Write-Log -LogLevel ERROR -Message "DRIVERS: Eliminacion cancelada durante respaldo previo: $($_.Exception.Message)"
-            [System.Windows.Forms.MessageBox]::Show("No se elimino ningun driver porque el respaldo previo no pudo completarse:`n`n$($_.Exception.Message)", "Operacion cancelada", 0, 16) | Out-Null
+            [System.Windows.Forms.MessageBox]::Show((Get-AegisString 'drivers.msg_delete_aborted' $_.Exception.Message), (Get-AegisString 'drivers.title_op_cancelled'), 0, 16) | Out-Null
             return
         } finally {
             $progressBar.Visible = $false
@@ -519,15 +519,15 @@ function Show-DriverMenu {
             & $SetBusy -Busy $false
         }
         
-        $rebootNote = if ($rebootNeeded) { "`n`nSe requiere reiniciar el equipo para completar la eliminacion." } else { "" }
-        [System.Windows.Forms.MessageBox]::Show("Eliminados: $($targets.Count - $errs). Errores: $errs$rebootNote", "Resultado", 0, $(if ($errs -eq 0) { 64 } else { 48 })) | Out-Null
+        $rebootNote = if ($rebootNeeded) { Get-AegisString 'drivers.reboot_note_delete' } else { "" }
+        [System.Windows.Forms.MessageBox]::Show((Get-AegisString 'drivers.msg_delete_result' ($targets.Count - $errs) $errs $rebootNote), (Get-AegisString 'common.result'), 0, $(if ($errs -eq 0) { 64 } else { 48 })) | Out-Null
         & $ScanDrivers # Recargar lista
     })
 
     # --- ACCION: RESTORE ---
     $btnRestore.Add_Click({
         $dlg = New-Object System.Windows.Forms.OpenFileDialog
-        $dlg.Title = "Selecciona archivos .INF"; $dlg.Filter = "Drivers (*.inf)|*.inf"; $dlg.Multiselect = $true
+        $dlg.Title = Get-AegisString 'drivers.dlg_select_inf'; $dlg.Filter = Get-AegisString 'drivers.dlg_filter_inf'; $dlg.Multiselect = $true
         $selectedFiles = @()
         try {
             if ($dlg.ShowDialog() -ne 'OK') { return }
@@ -547,7 +547,7 @@ function Show-DriverMenu {
         try {
             foreach ($file in $selectedFiles) {
                 $fname = [System.IO.Path]::GetFileName($file)
-                $lblStatus.Text = "Instalando ($($cnt + 1)/$($selectedFiles.Count)): $fname..."
+                $lblStatus.Text = Get-AegisString 'drivers.status_installing' ($cnt + 1) $selectedFiles.Count $fname
                 $lblStatus.ForeColor = [System.Drawing.Color]::Cyan
                 $form.Refresh()
                 [System.Windows.Forms.Application]::DoEvents()
@@ -572,8 +572,8 @@ function Show-DriverMenu {
             & $SetBusy -Busy $false
         }
         
-        $rebootNote = if ($rebootNeeded) { "`n`nSe requiere reiniciar el equipo para completar la instalacion." } else { "" }
-        [System.Windows.Forms.MessageBox]::Show("Instalados: $($selectedFiles.Count - $errs). Errores: $errs$rebootNote", "Resultado", 0, $(if ($errs -eq 0) { 64 } else { 48 })) | Out-Null
+        $rebootNote = if ($rebootNeeded) { Get-AegisString 'drivers.reboot_note_install' } else { "" }
+        [System.Windows.Forms.MessageBox]::Show((Get-AegisString 'drivers.msg_install_result' ($selectedFiles.Count - $errs) $errs $rebootNote), (Get-AegisString 'common.result'), 0, $(if ($errs -eq 0) { 64 } else { 48 })) | Out-Null
         & $ScanDrivers
     })
 

@@ -68,16 +68,16 @@ function Open-AegisUniGetUIWebsite {
     try {
         Start-Process -FilePath $script:AegisUniGetUIUrl -ErrorAction Stop | Out-Null
         Write-Log -LogLevel ACTION -Message "SOFTWARE: Se abrio el sitio oficial de UniGetUI: $script:AegisUniGetUIUrl"
-        Write-Host "`n  Se abrio la pagina oficial de UniGetUI en tu navegador." -ForegroundColor Green
+        Write-Host (Get-AegisString 'software.website_opened') -ForegroundColor Green
     }
     catch {
         Write-Log -LogLevel ERROR -Message "SOFTWARE: No se pudo abrir el sitio oficial de UniGetUI. $($_.Exception.Message)"
-        Write-Host "`n  No fue posible abrir el navegador: $($_.Exception.Message)" -ForegroundColor Red
-        Write-Host "  Puedes copiar esta direccion y abrirla manualmente:" -ForegroundColor Gray
+        Write-Host (Get-AegisString 'software.website_open_error' $_.Exception.Message) -ForegroundColor Red
+        Write-Host (Get-AegisString 'software.website_manual_hint') -ForegroundColor Gray
         Write-Host "  $script:AegisUniGetUIUrl" -ForegroundColor Cyan
     }
 
-    Read-Host "`nPresiona Enter para continuar..." | Out-Null
+    Read-Host (Get-AegisString 'common.press_enter_continue') | Out-Null
 }
 
 function Install-AegisUniGetUIWithWinget {
@@ -87,20 +87,20 @@ function Install-AegisUniGetUIWithWinget {
     $wingetPath = Get-AegisWingetExecutable
     if ([string]::IsNullOrWhiteSpace($wingetPath)) {
         Write-Log -LogLevel WARN -Message 'SOFTWARE: No se pudo instalar UniGetUI porque winget.exe no esta disponible.'
-        Write-Host "`n  Windows Package Manager (winget) no esta disponible en este equipo." -ForegroundColor Yellow
-        Write-Host "  Actualiza o instala 'Instalador de aplicacion' (App Installer) desde Microsoft Store." -ForegroundColor Gray
-        Write-Host "  Tambien puedes usar la opcion 'Descargar UniGetUI' para visitar el sitio oficial." -ForegroundColor Gray
-        Read-Host "`nPresiona Enter para continuar..." | Out-Null
+        Write-Host (Get-AegisString 'software.winget_missing') -ForegroundColor Yellow
+        Write-Host (Get-AegisString 'software.winget_missing_hint1') -ForegroundColor Gray
+        Write-Host (Get-AegisString 'software.winget_missing_hint2') -ForegroundColor Gray
+        Read-Host (Get-AegisString 'common.press_enter_continue') | Out-Null
         return
     }
 
-    Write-Host "`n  Se ejecutara el siguiente comando:" -ForegroundColor Gray
+    Write-Host (Get-AegisString 'software.winget_running_cmd') -ForegroundColor Gray
     Write-Host '  winget install --exact --id Devolutions.UniGetUI --source winget' -ForegroundColor Cyan
-    Write-Host "`n  Winget puede solicitar aceptar los acuerdos de origen y del instalador." -ForegroundColor Yellow
+    Write-Host (Get-AegisString 'software.winget_agreements_note') -ForegroundColor Yellow
 
     Write-Log -LogLevel ACTION -Message 'SOFTWARE: Iniciando instalacion de UniGetUI con el comando exacto: winget install --exact --id Devolutions.UniGetUI --source winget'
-    Write-Host "`n  Iniciando instalacion de UniGetUI..." -ForegroundColor Cyan
-    Write-Host "  Sigue las indicaciones de Winget si solicita aceptar acuerdos." -ForegroundColor Gray
+    Write-Host (Get-AegisString 'software.winget_starting') -ForegroundColor Cyan
+    Write-Host (Get-AegisString 'software.winget_follow_prompts') -ForegroundColor Gray
 
     try {
         $result = Invoke-AegisNativeProcess -FilePath $wingetPath -ArgumentList @(
@@ -109,30 +109,30 @@ function Install-AegisUniGetUIWithWinget {
 
         if ($result.TimedOut) {
             Write-Log -LogLevel ERROR -Message 'SOFTWARE: La instalacion de UniGetUI excedio el tiempo maximo de espera y el proceso fue detenido.'
-            Write-Host "`n  La instalacion excedio el limite de tiempo y se detuvo." -ForegroundColor Red
+            Write-Host (Get-AegisString 'software.winget_timeout') -ForegroundColor Red
         }
         elseif ($result.Succeeded) {
             if ($result.ExitCode -in @(1641, 3010)) {
                 Write-Log -LogLevel INFO -Message "SOFTWARE: UniGetUI se instalo; el instalador solicito reiniciar el equipo (codigo $($result.ExitCode))."
-                Write-Host "`n  UniGetUI se instalo correctamente. Es necesario reiniciar Windows para completar el proceso." -ForegroundColor Green
+                Write-Host (Get-AegisString 'software.winget_success_reboot') -ForegroundColor Green
             }
             else {
                 Write-Log -LogLevel INFO -Message 'SOFTWARE: UniGetUI se instalo correctamente mediante Winget.'
-                Write-Host "`n  UniGetUI se instalo correctamente." -ForegroundColor Green
+                Write-Host (Get-AegisString 'software.winget_success') -ForegroundColor Green
             }
         }
         else {
             Write-Log -LogLevel ERROR -Message "SOFTWARE: Winget no pudo instalar UniGetUI. Codigo de salida: $($result.ExitCode)."
-            Write-Host "`n  Winget no pudo completar la instalacion. Codigo de salida: $($result.ExitCode)." -ForegroundColor Red
-            Write-Host "  Revisa el mensaje de Winget anterior y vuelve a intentarlo." -ForegroundColor Gray
+            Write-Host (Get-AegisString 'software.winget_failed' $result.ExitCode) -ForegroundColor Red
+            Write-Host (Get-AegisString 'software.winget_failed_hint') -ForegroundColor Gray
         }
     }
     catch {
         Write-Log -LogLevel ERROR -Message "SOFTWARE: Error al instalar UniGetUI con Winget. $($_.Exception.Message)"
-        Write-Host "`n  Ocurrio un error al ejecutar Winget: $($_.Exception.Message)" -ForegroundColor Red
+        Write-Host (Get-AegisString 'software.winget_error' $_.Exception.Message) -ForegroundColor Red
     }
 
-    Read-Host "`nPresiona Enter para continuar..." | Out-Null
+    Read-Host (Get-AegisString 'common.press_enter_continue') | Out-Null
 }
 
 function Show-SoftwareMenu {
@@ -140,23 +140,23 @@ function Show-SoftwareMenu {
     param()
 
     Write-Log -LogLevel INFO -Message 'Usuario entro al menu de UniGetUI.'
-    $items = @(
-        @{
-            Value = 'DOWNLOAD'
-            Label = 'Descargar UniGetUI'
-            Hint = 'Abrir la pagina oficial de Devolutions'
-        }
-        @{
-            Value = 'INSTALL'
-            Label = 'Instalar UniGetUI automaticamente'
-            Hint = 'Instalar mediante Windows Package Manager (Winget)'
-        }
-    )
     $lastIndex = 0
 
     while ($true) {
+        $items = @(
+            @{
+                Value = 'DOWNLOAD'
+                Label = (Get-AegisString 'software.menu_download_label')
+                Hint  = (Get-AegisString 'software.menu_download_hint')
+            }
+            @{
+                Value = 'INSTALL'
+                Label = (Get-AegisString 'software.menu_install_label')
+                Hint  = (Get-AegisString 'software.menu_install_hint')
+            }
+        )
         Clear-Host
-        Write-AegisMenuHeading -Title 'UniGetUI: gestor de software' -Parent @('Aplicaciones y servicios', 'Instalar y actualizar software') -Context 'UniGetUI: gestor grafico para descubrir, instalar y actualizar aplicaciones.'
+        Write-AegisMenuHeading -Title (Get-AegisString 'software.heading_title') -Parent @((Get-AegisString 'software.parent_apps'), (Get-AegisString 'software.parent_software')) -Context (Get-AegisString 'software.heading_context')
         Write-Host ''
 
         $choice = [string](Show-AegisConsoleMenu -Items $items -Panel -AllowBack -BackValue 'BACK' -DefaultIndex $lastIndex)

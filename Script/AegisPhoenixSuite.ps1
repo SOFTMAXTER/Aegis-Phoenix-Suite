@@ -9,7 +9,7 @@
 .AUTHOR
     SOFTMAXTER
 .VERSION
-    4.9.7
+    4.9.8
 
 # ==============================================================================
 # Copyright (C) 2026 SOFTMAXTER
@@ -39,12 +39,37 @@
 
 #>
 
-$script:Version = "4.9.7"
+$script:Version = "4.9.8"
 $script:AegisScriptRoot = $PSScriptRoot
 $script:logDir = $null
 $script:logFile = $null
 $Script:SingleInstanceMutex = $null
 $Script:SingleInstanceMutexOwned = $false
+
+# Cargar motor de idiomas (i18n) antes de mensajes de arranque, mutex y updater
+$script:I18nBaseDir = if ($PSScriptRoot) { $PSScriptRoot } else { $PWD.Path }
+$script:I18nModulePath = Join-Path -Path $script:I18nBaseDir -ChildPath 'I18n.ps1'
+if (Test-Path -LiteralPath $script:I18nModulePath -PathType Leaf) {
+    . $script:I18nModulePath
+    $earlyPreferredLanguage = Get-AegisSavedLanguagePreference
+    [void](Initialize-AegisI18n -PreferredLanguage $earlyPreferredLanguage)
+} else {
+    function Get-AegisString {
+        param([Parameter(Mandatory = $true, Position = 0)][string]$Key, [Parameter(Position = 1, ValueFromRemainingArguments = $true)][object[]]$FormatArgs)
+        if ($FormatArgs -and $FormatArgs.Count -gt 0) {
+            return ("[$Key] " + ($FormatArgs -join ' '))
+        }
+        return "[$Key]"
+    }
+    Set-Alias -Name T -Value Get-AegisString -Scope Script -Force
+    function Test-AegisYesResponse { param([AllowNull()][string]$InputText) return ($null -ne $InputText -and $InputText.Trim().ToUpperInvariant() -in @('S','SI','SÍ','Y','YES')) }
+    function Test-AegisNoResponse { param([AllowNull()][string]$InputText) return ($null -ne $InputText -and $InputText.Trim().ToUpperInvariant() -in @('N','NO')) }
+    function Get-AegisLanguageDisplaySummary { return 'es (fallback)' }
+    function Show-AegisLanguageSelector { return $false }
+    function Get-AegisSavedLanguagePreference { return 'auto' }
+    function Save-AegisLanguagePreference { param([string]$LanguageCode = 'auto') return $false }
+    function Invoke-AegisWithBaseLanguage { param([Parameter(Mandatory = $true)][scriptblock]$ScriptBlock) return (& $ScriptBlock) }
+}
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -72,7 +97,7 @@ function Write-Log {
         "[$timestamp] [$LogLevel] - $Message" | Out-File -LiteralPath $script:logFile -Append -Encoding utf8
     }
     catch {
-        Write-Warning "No se pudo escribir en el archivo de log: $_"
+        Write-Warning (Get-AegisString 'core.warn_log_write' $_)
     }
 }
 
@@ -109,7 +134,7 @@ function Initialize-AegisLogSession {
 
             # Si supera el limite, rotamos el archivo antes de iniciar la sesion
             if ($logItem.Length -gt ($MaxLogSizeMB * 1MB)) {
-                Write-Host "Realizando mantenimiento del archivo de Log..." -ForegroundColor Gray
+                Write-Host (Get-AegisString 'startup.log_maintenance') -ForegroundColor Gray
                 $oldLogFile = Join-Path -Path $script:logDir -ChildPath "Registro_old.log"
 
                 # Sobrescribe el backup viejo con el log grande actual y empieza uno nuevo
@@ -119,7 +144,7 @@ function Initialize-AegisLogSession {
         return $true
     }
     catch {
-        Write-Warning "No se pudo crear o rotar el directorio de Logs. El registro de eventos se desactivara. Error: $($_.Exception.Message)"
+        Write-Warning (Get-AegisString 'startup.log_dir_warn' $_.Exception.Message)
         $script:logFile = $null
         return $false
     }
@@ -132,15 +157,40 @@ function Release-SingleInstanceMutex {
             $mutex.ReleaseMutex()
         }
     } catch {
-        Write-Warning "No se pudo liberar el mutex de instancia unica: $($_.Exception.Message)"
+        Write-Warning (Get-AegisString 'startup.mutex_release_warn' $_.Exception.Message)
     } finally {
         try {
             if ($null -ne $mutex) { $mutex.Dispose() }
         } catch {
-            Write-Warning "No se pudo cerrar el mutex de instancia unica: $($_.Exception.Message)"
+            Write-Warning (Get-AegisString 'startup.mutex_close_warn' $_.Exception.Message)
         } finally {
             $Script:SingleInstanceMutex = $null
             $Script:SingleInstanceMutexOwned = $false
+
+# Cargar motor de idiomas (i18n) antes de mensajes de arranque, mutex y updater
+$script:I18nBaseDir = if ($PSScriptRoot) { $PSScriptRoot } else { $PWD.Path }
+$script:I18nModulePath = Join-Path -Path $script:I18nBaseDir -ChildPath 'I18n.ps1'
+if (Test-Path -LiteralPath $script:I18nModulePath -PathType Leaf) {
+    . $script:I18nModulePath
+    $earlyPreferredLanguage = Get-AegisSavedLanguagePreference
+    [void](Initialize-AegisI18n -PreferredLanguage $earlyPreferredLanguage)
+} else {
+    function Get-AegisString {
+        param([Parameter(Mandatory = $true, Position = 0)][string]$Key, [Parameter(Position = 1, ValueFromRemainingArguments = $true)][object[]]$FormatArgs)
+        if ($FormatArgs -and $FormatArgs.Count -gt 0) {
+            return ("[$Key] " + ($FormatArgs -join ' '))
+        }
+        return "[$Key]"
+    }
+    Set-Alias -Name T -Value Get-AegisString -Scope Script -Force
+    function Test-AegisYesResponse { param([AllowNull()][string]$InputText) return ($null -ne $InputText -and $InputText.Trim().ToUpperInvariant() -in @('S','SI','SÍ','Y','YES')) }
+    function Test-AegisNoResponse { param([AllowNull()][string]$InputText) return ($null -ne $InputText -and $InputText.Trim().ToUpperInvariant() -in @('N','NO')) }
+    function Get-AegisLanguageDisplaySummary { return 'es (fallback)' }
+    function Show-AegisLanguageSelector { return $false }
+    function Get-AegisSavedLanguagePreference { return 'auto' }
+    function Save-AegisLanguagePreference { param([string]$LanguageCode = 'auto') return $false }
+    function Invoke-AegisWithBaseLanguage { param([Parameter(Mandatory = $true)][scriptblock]$ScriptBlock) return (& $ScriptBlock) }
+}
         }
     }
 }
@@ -154,7 +204,7 @@ function Write-AegisJsonAtomic {
     )
 
     $directory = Split-Path -Parent $Path
-    if ([string]::IsNullOrWhiteSpace($directory)) { throw "La ruta JSON no contiene un directorio valido." }
+    if ([string]::IsNullOrWhiteSpace($directory)) { throw (Get-AegisString 'core.err_json_dir') }
     if (-not (Test-Path -LiteralPath $directory)) {
         New-Item -Path $directory -ItemType Directory -Force -ErrorAction Stop | Out-Null
     }
@@ -221,7 +271,7 @@ function Invoke-AegisNativeProcess {
 
     $resolvedCommand = Get-Command -Name $FilePath -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $resolvedCommand -and -not (Test-Path -LiteralPath $FilePath -PathType Leaf)) {
-        throw "No se encontro el ejecutable requerido: $FilePath"
+        throw (Get-AegisString 'core.err_exe_missing' $FilePath)
     }
     $resolvedPath = if ($resolvedCommand) { $resolvedCommand.Source } else { $FilePath }
     if ([string]::IsNullOrWhiteSpace($resolvedPath)) { $resolvedPath = $FilePath }
@@ -247,7 +297,7 @@ function Invoke-AegisNativeProcess {
     $stdout = ''
     $stderr = ''
     try {
-        if (-not $process.Start()) { throw "No fue posible iniciar '$FilePath'." }
+        if (-not $process.Start()) { throw (Get-AegisString 'core.err_process_start' $FilePath) }
         if (-not $StreamOutput) {
             $stdoutTask = $process.StandardOutput.ReadToEndAsync()
             $stderrTask = $process.StandardError.ReadToEndAsync()
@@ -283,9 +333,9 @@ function Invoke-AegisNativeProcess {
         DurationMs = [math]::Round(((Get-Date) - $startedAt).TotalMilliseconds)
     }
     if (-not $result.Succeeded -and -not $NoThrow) {
-        $reason = if ($timedOut) { "Tiempo de espera agotado ($TimeoutSeconds s)." } else { "Codigo de salida $exitCode." }
+        $reason = if ($timedOut) { Get-AegisString 'core.reason_timeout' $TimeoutSeconds } else { Get-AegisString 'core.reason_exit_code' $exitCode }
         $detail = @($stderr, $stdout) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -First 1
-        throw "$FilePath fallo. $reason $detail"
+        throw (Get-AegisString 'core.err_process_failed' $FilePath $reason ([string]$detail))
     }
     return $result
 }
@@ -320,7 +370,7 @@ function Read-AegisSafeXml {
         [ValidateRange(1024, 104857600)][long]$MaxCharacters = 5242880
     )
     $item = Get-Item -LiteralPath $Path -ErrorAction Stop
-    if ($item.Length -gt $MaxCharacters) { throw "El XML excede el limite permitido de $MaxCharacters bytes." }
+    if ($item.Length -gt $MaxCharacters) { throw (Get-AegisString 'core.err_xml_limit' $MaxCharacters) }
     $settings = New-Object System.Xml.XmlReaderSettings
     $settings.DtdProcessing = [System.Xml.DtdProcessing]::Prohibit
     $settings.XmlResolver = $null
@@ -387,11 +437,12 @@ function Select-PathDialog {
 
         [string]$Title,
 
-        [string]$Filter = "Todos los archivos (*.*)|*.*",
+        [string]$Filter = "",
 
         [switch]$SingleFile
     )
 
+    if ([string]::IsNullOrWhiteSpace($Filter)) { $Filter = Get-AegisString 'core.all_files_filter' }
     $dialog = $null
     try {
         Add-Type -AssemblyName System.Windows.Forms
@@ -413,7 +464,7 @@ function Select-PathDialog {
             }
         }
     } catch {
-        Write-Error "No se pudo mostrar el dialogo. Error: $($_.Exception.Message)"
+        Write-Error (Get-AegisString 'core.err_dialog' $_.Exception.Message)
     } finally {
         if ($dialog) { $dialog.Dispose() }
     }
@@ -425,15 +476,15 @@ function Invoke-ExplorerRestart {
     [CmdletBinding(SupportsShouldProcess = $true)]
     param()
 
-    Write-Host "`n[+] Reiniciando el Explorador de Windows para aplicar los cambios visuales..." -ForegroundColor Yellow
+    Write-Host (Get-AegisString 'core.explorer_restarting') -ForegroundColor Yellow
     Write-Log -LogLevel ACTION -Message "Reiniciando el Explorador de Windows a peticion del usuario."
 
-    if ($PSCmdlet.ShouldProcess("explorer.exe", "Reiniciar")) {
+    if ($PSCmdlet.ShouldProcess("explorer.exe", (Get-AegisString 'core.explorer_should_process'))) {
         try {
             $explorerProcesses = @(Get-Process -Name explorer -ErrorAction SilentlyContinue)
             if ($explorerProcesses.Count -gt 0) {
                 $explorerProcesses | Stop-Process -Force -ErrorAction Stop
-                Write-Host "   - Proceso(s) detenido(s)." -ForegroundColor Gray
+                Write-Host (Get-AegisString 'core.explorer_stopped') -ForegroundColor Gray
                 foreach ($proc in $explorerProcesses) {
                     try { [void]$proc.WaitForExit(5000) } catch {}
                 }
@@ -442,14 +493,14 @@ function Invoke-ExplorerRestart {
             Start-Sleep -Milliseconds 600
             if (-not (Get-Process -Name explorer -ErrorAction SilentlyContinue)) {
                 Start-Process "explorer.exe"
-                Write-Host "   - Proceso iniciado." -ForegroundColor Gray
+                Write-Host (Get-AegisString 'core.explorer_started') -ForegroundColor Gray
             } else {
-                Write-Host "   - El shell del Explorador se reinicio automaticamente." -ForegroundColor Gray
+                Write-Host (Get-AegisString 'core.explorer_auto_restarted') -ForegroundColor Gray
             }
-            Write-Host "[OK] El Explorador de Windows se ha reiniciado." -ForegroundColor Green
+            Write-Host (Get-AegisString 'core.explorer_ok') -ForegroundColor Green
         }
         catch {
-            Write-Error "No se pudo reiniciar el Explorador de Windows. Es posible que deba reiniciar la sesion manualmente. Error: $($_.Exception.Message)"
+            Write-Error (Get-AegisString 'core.explorer_err' $_.Exception.Message)
             Write-Log -LogLevel ERROR -Message "Fallo el reinicio del Explorador de Windows. Motivo: $($_.Exception.Message)"
             if (-not (Get-Process -Name explorer -ErrorAction SilentlyContinue)) {
                 Start-Process "explorer.exe" -ErrorAction SilentlyContinue
@@ -464,7 +515,7 @@ function ConvertTo-AegisServiceStartupType {
         { $_ -in 'Auto', 'Automatic' } { return 'Automatic' }
         { $_ -in 'Demand', 'Manual' } { return 'Manual' }
         'Disabled' { return 'Disabled' }
-        default { throw "Tipo de inicio de servicio no compatible: '$StartMode'." }
+        default { throw (Get-AegisString 'core.err_service_startmode' $StartMode) }
     }
 }
 
@@ -496,7 +547,7 @@ function Get-AegisServiceSnapshot {
     param([Parameter(Mandatory=$true)][string]$Name)
     $escapedName = $Name.Replace("'", "''")
     $service = Get-CimInstance Win32_Service -Filter "Name='$escapedName'" -ErrorAction Stop
-    if (-not $service) { throw "El servicio '$Name' no existe en este equipo." }
+    if (-not $service) { throw (Get-AegisString 'core.err_service_missing' $Name) }
     $serviceRegPath = "HKLM:\SYSTEM\CurrentControlSet\Services\$Name"
     $delayed = try { [int](Get-ItemProperty -LiteralPath $serviceRegPath -Name DelayedAutoStart -ErrorAction Stop).DelayedAutoStart } catch { 0 }
     $serviceController = Get-Service -Name $Name -ErrorAction Stop
@@ -897,7 +948,7 @@ function Invoke-FullRepoUpdater {
         }
 
         if ([string]::IsNullOrWhiteSpace($remoteVersionStr) -or $remoteVersionStr -notmatch '^\d+(?:\.\d+){1,3}$') {
-            throw "El servidor devolvio una cadena de version no valida: '$remoteVersionStr'."
+            throw (Get-AegisString 'updater.err_invalid_version' $remoteVersionStr)
         }
 
         if ([System.Version]$remoteVersionStr -gt [System.Version]$script:Version) {
@@ -918,14 +969,14 @@ function Invoke-FullRepoUpdater {
 
     Write-Host ""
     Write-Host "  =======================================================" -ForegroundColor Cyan
-    Write-Host "           NUEVA VERSION DISPONIBLE DETECTADA!          " -ForegroundColor Green
+    Write-Host (Get-AegisString 'updater.banner_title') -ForegroundColor Green
     Write-Host "  =======================================================" -ForegroundColor Cyan
-    Write-Host "     Version Local  : v$($script:Version)" -ForegroundColor Gray
-    Write-Host "     Version Remota : v$remoteVersionStr" -ForegroundColor Yellow
+    Write-Host (Get-AegisString 'updater.local_version' $script:Version) -ForegroundColor Gray
+    Write-Host (Get-AegisString 'updater.remote_version' $remoteVersionStr) -ForegroundColor Yellow
 
     if ($changelog.Count -gt 0) {
         Write-Host "  -------------------------------------------------------" -ForegroundColor Cyan
-        Write-Host "     NOVEDADES Y CAMBIOS: " -ForegroundColor Magenta
+        Write-Host (Get-AegisString 'updater.changelog_header') -ForegroundColor Magenta
 
         # 1. Obtener el ancho dinamico de la ventana para adaptar el texto
         $consoleWidth = Get-AegisConsoleWrapWidth -Margin 4
@@ -938,17 +989,17 @@ function Invoke-FullRepoUpdater {
     }
     Write-Host "  =======================================================" -ForegroundColor Cyan
 
-    $rawChoice = Read-Host "`n  [?] Deseas descargar e instalar la actualizacion ahora? (S/N)"
+    $rawChoice = Read-Host (Get-AegisString 'updater.prompt_install')
     $updateChoice = if ($null -ne $rawChoice) { $rawChoice.Trim() } else { '' }
-    if ($updateChoice.ToUpperInvariant() -notin @('S', 'SI', 'SÍ', 'Y', 'YES')) {
-        Write-Host "`n  [i] Actualizacion pospuesta por el usuario." -ForegroundColor Gray
+    if (-not (Test-AegisYesResponse $updateChoice)) {
+        Write-Host (Get-AegisString 'updater.postponed') -ForegroundColor Gray
         Write-Log -LogLevel INFO -Message "UPDATER: Actualizacion a v$remoteVersionStr pospuesta por el usuario. Respuesta: '$updateChoice'."
         Start-Sleep -Seconds 1
         return
     }
 
     Write-Log -LogLevel ACTION -Message "UPDATER: El usuario acepto instalar la version v$remoteVersionStr."
-    Write-Host "`n  [!] Preparando la actualizacion de forma segura..." -ForegroundColor Magenta
+    Write-Host (Get-AegisString 'updater.preparing') -ForegroundColor Magenta
 
     $installPath = $null
     $tempZip = $null
@@ -968,7 +1019,7 @@ function Invoke-FullRepoUpdater {
 
         $installPath = Split-Path -Path $updaterScriptRoot -Parent
         if ([string]::IsNullOrWhiteSpace($installPath) -or -not (Test-Path -LiteralPath $installPath -PathType Container)) {
-            throw "No se pudo determinar una ruta de instalacion valida. ScriptRoot: '$updaterScriptRoot'"
+            throw (Get-AegisString 'updater.err_install_path' $updaterScriptRoot)
         }
 
         Write-Log -LogLevel INFO -Message "UPDATER: Ruta de instalacion resuelta: '$installPath'."
@@ -992,36 +1043,36 @@ function Invoke-FullRepoUpdater {
             Remove-Item -LiteralPath $batPath -Force -ErrorAction Stop
         }
 
-        Write-Host "   > Descargando paquete (v$remoteVersionStr)..." -ForegroundColor Cyan
+        Write-Host (Get-AegisString 'updater.downloading' $remoteVersionStr) -ForegroundColor Cyan
         Write-Log -LogLevel ACTION -Message "UPDATER: Descargando paquete v$remoteVersionStr desde '$zipUrl'."
         Invoke-WebRequest -Uri $zipUrl -OutFile $tempZip -UseBasicParsing -TimeoutSec 120 -ErrorAction Stop
 
         if (-not (Test-Path -LiteralPath $tempZip -PathType Leaf)) {
-            throw "La descarga finalizo sin crear el archivo '$tempZip'."
+            throw (Get-AegisString 'updater.err_no_zip' $tempZip)
         }
 
         $downloadSize = (Get-Item -LiteralPath $tempZip -ErrorAction Stop).Length
         if ($downloadSize -le 0) {
-            throw "El paquete descargado esta vacio."
+            throw (Get-AegisString 'updater.err_empty_zip')
         }
         Write-Log -LogLevel INFO -Message "UPDATER: Descarga completada. Archivo: '$tempZip'. Tamano: $downloadSize bytes."
 
-        Write-Host "   > Extrayendo archivos..." -ForegroundColor Cyan
+        Write-Host (Get-AegisString 'updater.extracting') -ForegroundColor Cyan
         Write-Log -LogLevel ACTION -Message "UPDATER: Extrayendo paquete en '$tempExtract'."
         Expand-Archive -LiteralPath $tempZip -DestinationPath $tempExtract -Force -ErrorAction Stop
 
         $repoExtractedPath = Join-Path -Path $tempExtract -ChildPath "Aegis-Phoenix-Suite-main"
         if (-not (Test-Path -LiteralPath $repoExtractedPath -PathType Container)) {
-            throw "La estructura esperada del paquete no existe: '$repoExtractedPath'."
+            throw (Get-AegisString 'updater.err_bad_structure' $repoExtractedPath)
         }
         $extractedCore = Join-Path -Path $repoExtractedPath -ChildPath "Script\AegisPhoenixSuite.ps1"
         $extractedVersion = Join-Path -Path $repoExtractedPath -ChildPath "version.txt"
         if (-not (Test-Path -LiteralPath $extractedCore -PathType Leaf) -or -not (Test-Path -LiteralPath $extractedVersion -PathType Leaf)) {
-            throw "El paquete descargado esta incompleto (faltan archivos principales de Aegis Phoenix Suite)."
+            throw (Get-AegisString 'updater.err_incomplete')
         }
         Write-Log -LogLevel INFO -Message "UPDATER: Extraccion y validacion estructural completadas correctamente."
 
-        Write-Host "   > Generando motor de inyeccion..." -ForegroundColor Cyan
+        Write-Host (Get-AegisString 'updater.generating_cmd') -ForegroundColor Cyan
         Write-Log -LogLevel ACTION -Message "UPDATER: Generando instalador diferido '$batPath'."
 
         # ApplyUpdate.cmd continuara despues de que PowerShell termine. Se le pasa
@@ -1029,12 +1080,21 @@ function Invoke-FullRepoUpdater {
         # Todas las rutas usan %~dp0 y UTF-8 sin BOM (chcp 65001) sin EnableDelayedExpansion
         # para soportar caracteres Unicode, espacios, parentesis y signos '!' sin corrupcion.
         $updaterParentPid = [int]$PID
+        $cmdTitleText     = Get-AegisString 'updater.cmd_title'
+        $cmdBannerText    = Get-AegisString 'updater.cmd_banner' $remoteVersionStr
+        $cmdWaitingText   = Get-AegisString 'updater.cmd_waiting'
+        $cmdInstallText   = Get-AegisString 'updater.cmd_installing'
+        $cmdXcopyErr1     = Get-AegisString 'updater.cmd_xcopy_err1'
+        $cmdXcopyErr2     = Get-AegisString 'updater.cmd_xcopy_err2'
+        $cmdCleanText     = Get-AegisString 'updater.cmd_cleaning'
+        $cmdRestartText   = Get-AegisString 'updater.cmd_restarting'
+        $cmdMissingExe    = Get-AegisString 'updater.cmd_missing_exe'
 
         $batContent = @"
 @echo off
 setlocal EnableExtensions
 chcp 65001 >NUL
-title Instalando Actualizacion...
+title $cmdTitleText
 color 0B
 
 set "LOGDIR=%~dp0Logs"
@@ -1046,10 +1106,10 @@ echo [%date% %time:~0,8%] [ACTION] - UPDATER CMD: Proceso de instalacion iniciad
 
 echo.
 echo =========================================================
-echo    APLICANDO ACTUALIZACION A LA VERSION $remoteVersionStr
+echo $cmdBannerText
 echo =========================================================
 echo.
-echo Esperando a que el sistema libere los archivos...
+echo $cmdWaitingText
 echo [%date% %time:~0,8%] [ACTION] - UPDATER CMD: Esperando cierre del proceso origen PID $updaterParentPid.>>"%LOGFILE%"
 
 set /a "WAIT_COUNT=0"
@@ -1069,7 +1129,7 @@ goto WAIT_PARENT_PROCESS
 :PARENT_RELEASED
 echo [%date% %time:~0,8%] [INFO] - UPDATER CMD: Archivos liberados tras %WAIT_COUNT% segundo(s) de espera.>>"%LOGFILE%"
 
-echo Instalando nuevos archivos...
+echo $cmdInstallText
 echo [%date% %time:~0,8%] [ACTION] - UPDATER CMD: Copiando archivos nuevos sobre la instalacion.>>"%LOGFILE%"
 xcopy /Y /E /H /I "%~dp0update_extracted\Aegis-Phoenix-Suite-main\*" "%~dp0" >NUL 2>&1
 set "XCOPY_EXIT=%ERRORLEVEL%"
@@ -1077,15 +1137,15 @@ set "XCOPY_EXIT=%ERRORLEVEL%"
 if not "%XCOPY_EXIT%"=="0" (
     echo [%date% %time:~0,8%] [ERROR] - UPDATER CMD: XCOPY fallo. Codigo de salida: %XCOPY_EXIT%. Los temporales se conservaran para diagnostico.>>"%LOGFILE%"
     echo.
-    echo [ERROR] No se pudo aplicar la actualizacion. Codigo XCOPY: %XCOPY_EXIT%
-    echo Revisa Logs\Registro.log para mas detalles.
+    echo $cmdXcopyErr1
+    echo $cmdXcopyErr2
     timeout /t 8 /nobreak >NUL
     exit /b %XCOPY_EXIT%
 )
 
 echo [%date% %time:~0,8%] [INFO] - UPDATER CMD: Archivos de la nueva version copiados correctamente.>>"%LOGFILE%"
 
-echo Limpiando temporales...
+echo $cmdCleanText
 echo [%date% %time:~0,8%] [ACTION] - UPDATER CMD: Eliminando archivos temporales de actualizacion.>>"%LOGFILE%"
 rmdir /S /Q "%~dp0update_extracted" 2>NUL
 if errorlevel 1 echo [%date% %time:~0,8%] [WARN] - UPDATER CMD: No se pudo eliminar completamente update_extracted.>>"%LOGFILE%"
@@ -1093,10 +1153,10 @@ if errorlevel 1 echo [%date% %time:~0,8%] [WARN] - UPDATER CMD: No se pudo elimi
 del /F /Q "%~dp0update.zip" 2>NUL
 if errorlevel 1 echo [%date% %time:~0,8%] [WARN] - UPDATER CMD: No se pudo eliminar update.zip.>>"%LOGFILE%"
 
-echo Reiniciando aplicacion...
+echo $cmdRestartText
 if not exist "%TARGET_EXE%" (
     echo [%date% %time:~0,8%] [ERROR] - UPDATER CMD: No se encontro "%TARGET_EXE%" despues de aplicar la actualizacion.>>"%LOGFILE%"
-    echo [ERROR] No se encontro AegisPhoenixSuite.exe.
+    echo $cmdMissingExe
     timeout /t 8 /nobreak >NUL
     exit /b 10
 )
@@ -1115,11 +1175,11 @@ echo [%date% %time:~0,8%] [INFO] - UPDATER CMD: Actualizacion a v$remoteVersionS
 
         [System.IO.File]::WriteAllText($batPath, $batContent, (New-Object System.Text.UTF8Encoding($false)))
         if (-not (Test-Path -LiteralPath $batPath -PathType Leaf)) {
-            throw "No se pudo generar '$batPath'."
+            throw (Get-AegisString 'updater.err_cmd_missing' $batPath)
         }
         Write-Log -LogLevel INFO -Message "UPDATER: Instalador diferido generado correctamente."
 
-        Write-Host "`n  [!] El sistema se cerrara para aplicar los cambios." -ForegroundColor Red
+        Write-Host (Get-AegisString 'updater.closing_to_apply') -ForegroundColor Red
         Write-Log -LogLevel ACTION -Message "UPDATER: Lanzando ApplyUpdate.cmd y cerrando la sesion actual para liberar archivos."
         Start-Sleep -Seconds 2
 
@@ -1133,7 +1193,7 @@ echo [%date% %time:~0,8%] [INFO] - UPDATER CMD: Actualizacion a v$remoteVersionS
         $errorType = $_.Exception.GetType().FullName
         $errorLine = $_.InvocationInfo.ScriptLineNumber
 
-        Write-Host "`n  [ERROR] Fallo la actualizacion: $errorMessage" -ForegroundColor Red
+        Write-Host (Get-AegisString 'updater.err_failed' $errorMessage) -ForegroundColor Red
         Write-Log -LogLevel ERROR -Message "UPDATER: Fallo durante la preparacion de la actualizacion. Error: $errorMessage. Tipo: $errorType. Linea: $errorLine."
 
         if ($batPath -and (Test-Path -LiteralPath $batPath)) {
@@ -1174,16 +1234,16 @@ echo [%date% %time:~0,8%] [INFO] - UPDATER CMD: Actualizacion a v$remoteVersionS
 function Show-AdminMenu {
     Write-Log -LogLevel INFO -Message "Usuario entro al Modulo de Administracion de Sistema."
     $adminItems = @(
-        @{ Value='TASKS'; Label='Tareas programadas de terceros'; Hint='Revisa las tareas que otros programas han registrado en Windows.' }
-        @{ Value='PROFILE'; Label='Reubicar carpetas de usuario'; Hint='Mueve carpetas como Documentos o Escritorio a otra ubicación.' }
-        @{ Value='WIFI'; Label='Perfiles Wi-Fi guardados'; Hint='Consulta y administra las redes inalámbricas guardadas en el equipo.' }
+        @{ Value='TASKS';   Label=(Get-AegisString 'menu.admin.tasks_label');   Hint=(Get-AegisString 'menu.admin.tasks_hint') }
+        @{ Value='PROFILE'; Label=(Get-AegisString 'menu.admin.profile_label'); Hint=(Get-AegisString 'menu.admin.profile_hint') }
+        @{ Value='WIFI';    Label=(Get-AegisString 'menu.admin.wifi_label');    Hint=(Get-AegisString 'menu.admin.wifi_hint') }
         @{ Type='Blank' }
-        @{ Value='EVENTS'; Label='Respaldar y borrar registros de eventos'; Hint='Exporta cada registro antes de borrar sus eventos.'; Color='Yellow' }
+        @{ Value='EVENTS';  Label=(Get-AegisString 'menu.admin.events_label');  Hint=(Get-AegisString 'menu.admin.events_hint'); Color='Yellow' }
     )
     $lastIdx = 0
     while ($true) {
         Clear-Host
-        Write-AegisMenuHeading -Title 'Administración del sistema' -Parent 'Configuración del equipo'
+        Write-AegisMenuHeading -Title (Get-AegisString 'menu.admin.heading_title') -Parent (Get-AegisString 'menu.admin.heading_parent')
         Write-Host ""
 
         $adminChoice = [string](Show-AegisConsoleMenu -Items $adminItems -Panel -AllowBack -BackValue 'BACK' -DefaultIndex $lastIdx)
@@ -1191,8 +1251,8 @@ function Show-AdminMenu {
         switch ($adminChoice) {
             'EVENTS' {
                 $lastIdx = 3
-                $confirmRaw = Read-Host "`nADVERTENCIA: Esto eliminara permanentemente los registros de eventos. Estas seguro? (S/N)"
-                if ($null -ne $confirmRaw -and $confirmRaw.Trim().ToUpperInvariant() -in @('S', 'SI', 'SÍ', 'Y', 'YES')) {
+                $confirmRaw = Read-Host (Get-AegisString 'menu.admin.events_confirm')
+                if (Test-AegisYesResponse $confirmRaw) {
                     $targetLogs = @("Application", "Security", "System", "Setup")
                     $eventBackupRoot = Join-Path (Split-Path -Parent $PSScriptRoot) ("Backup\EventLogs\{0}" -f (Get-Date -Format 'yyyyMMdd_HHmmss'))
                     $journal = $null
@@ -1206,23 +1266,23 @@ function Show-AdminMenu {
                             $logExists = Get-WinEvent -ListLog $logName -ErrorAction SilentlyContinue
 
                             if ($logExists) {
-                                Write-Host "[+] Intentando limpiar el registro '$logName'..." -ForegroundColor Gray
+                                Write-Host (Get-AegisString 'menu.admin.events_cleaning' $logName) -ForegroundColor Gray
                                 try {
                                     $backupPath = Join-Path $eventBackupRoot "$logName.evtx"
                                     Invoke-AegisNativeProcess -FilePath 'wevtutil.exe' -ArgumentList @('export-log',$logName,$backupPath,'/ow:true') -TimeoutSeconds 300 -ValidExitCodes @(0) | Out-Null
                                     Invoke-AegisNativeProcess -FilePath 'wevtutil.exe' -ArgumentList @('clear-log',$logName) -TimeoutSeconds 300 -ValidExitCodes @(0) | Out-Null
-                                    Write-Host "[OK] Registro '$logName' respaldado y limpiado exitosamente." -ForegroundColor Green
+                                    Write-Host (Get-AegisString 'menu.admin.events_ok' $logName) -ForegroundColor Green
                                     Write-Log -LogLevel ACTION -Message "Registro de eventos '$logName' respaldado en '$backupPath' y limpiado por el usuario."
                                     $operationResults.Add([PSCustomObject]@{ Log=$logName; Status='Completed'; Backup=$backupPath })
                                 }
                                 catch {
-                                    Write-Warning "No se pudo limpiar el registro '$logName'. Error: $($_.Exception.Message)"
+                                    Write-Warning (Get-AegisString 'menu.admin.events_warn' $logName $_.Exception.Message)
                                     Write-Log -LogLevel WARN -Message "Fallo al limpiar el registro '$logName'. Motivo: $($_.Exception.Message)"
                                     $operationResults.Add([PSCustomObject]@{ Log=$logName; Status='Failed'; Error=$_.Exception.Message })
                                 }
                             }
                             else {
-                                Write-Host "[INFO] Registro '$logName' no encontrado en este sistema. Omitido." -ForegroundColor Yellow
+                                Write-Host (Get-AegisString 'menu.admin.events_not_found' $logName) -ForegroundColor Yellow
                                 $operationResults.Add([PSCustomObject]@{ Log=$logName; Status='NotFound' })
                             }
                         }
@@ -1231,10 +1291,10 @@ function Show-AdminMenu {
                         Complete-AegisOperationJournal -Journal $journal -Status $journalStatus -Results $operationResults.ToArray() | Out-Null
                     } catch {
                         if ($journal) { Complete-AegisOperationJournal -Journal $journal -Status 'Failed' -Results @($_.Exception.Message) | Out-Null }
-                        Write-Error "No se pudo completar la limpieza de registros de eventos: $($_.Exception.Message)"
+                        Write-Error (Get-AegisString 'menu.admin.events_err' $_.Exception.Message)
                         Write-Log -LogLevel ERROR -Message "ADMIN: Fallo al limpiar registros de eventos: $($_.Exception.Message)"
                     }
-                    Read-Host "`nPresiona Enter para continuar..." | Out-Null
+                    Read-Host (Get-AegisString 'common.press_enter_continue') | Out-Null
                 }
             }
             'TASKS'   { $lastIdx = 0; Show-ScheduledTasks }
@@ -1248,41 +1308,41 @@ function Show-AdminMenu {
 # El orden del catálogo define tanto la pantalla de inicio como sus destinos.
 function Get-AegisNavigationSections {
     @(
-        @{ Value='DIAG'; Label='Diagnóstico e informes'; Hint='Inventario, eventos, energía y red'; LastIndex=0; Items=@(
-            @{ Value='Show-InventoryMenu'; Label='Inventario del equipo'; Hint='Hardware, VRAM, antivirus y software' }
-            @{ Value='Show-EventLogAnalyzerMenu'; Label='Analizar eventos de Windows'; Hint='Errores, alertas y reportes' }
-            @{ Value='Generate-SystemReport'; Label='Informes de energía y batería'; Hint='Genera informes de batería, consumo de energía y suspensión.' }
-            @{ Value='Show-NetworkDiagnosticsMenu'; Label='Diagnosticar y reparar la red'; Hint='Prueba la conexión y revisa las opciones para reparar la red.' }
+        @{ Value='DIAG'; Label=(Get-AegisString 'menu.sections.diag_label'); Hint=(Get-AegisString 'menu.sections.diag_hint'); LastIndex=0; Items=@(
+            @{ Value='Show-InventoryMenu';          Label=(Get-AegisString 'menu.sections.diag_inventory_label'); Hint=(Get-AegisString 'menu.sections.diag_inventory_hint') }
+            @{ Value='Show-EventLogAnalyzerMenu';   Label=(Get-AegisString 'menu.sections.diag_events_label');    Hint=(Get-AegisString 'menu.sections.diag_events_hint') }
+            @{ Value='Generate-SystemReport';       Label=(Get-AegisString 'menu.sections.diag_power_label');     Hint=(Get-AegisString 'menu.sections.diag_power_hint') }
+            @{ Value='Show-NetworkDiagnosticsMenu'; Label=(Get-AegisString 'menu.sections.diag_network_label');   Hint=(Get-AegisString 'menu.sections.diag_network_hint') }
         ) }
-        @{ Value='MAINT'; Label='Mantenimiento y limpieza'; Hint='Reparación, discos y cachés'; LastIndex=0; Items=@(
-            @{ Type='Header'; Text='  Reparación'; Color='Cyan' }
-            @{ Value='Repair-SystemFiles'; Label='Reparar archivos de Windows'; Hint='DISM, SFC y CHKDSK' }
-            @{ Value='Optimize-Drives'; Label='Analizar y optimizar unidades'; Hint='Discos HDD y SSD' }
-            @{ Value='Rebuild-SearchIndex'; Label='Reconstruir el índice de búsqueda'; Hint='Vuelve a indexar los archivos para actualizar los resultados de búsqueda.' }
+        @{ Value='MAINT'; Label=(Get-AegisString 'menu.sections.maint_label'); Hint=(Get-AegisString 'menu.sections.maint_hint'); LastIndex=0; Items=@(
+            @{ Type='Header'; Text=(Get-AegisString 'menu.sections.maint_hdr_repair'); Color='Cyan' }
+            @{ Value='Repair-SystemFiles';   Label=(Get-AegisString 'menu.sections.maint_repair_label');   Hint=(Get-AegisString 'menu.sections.maint_repair_hint') }
+            @{ Value='Optimize-Drives';      Label=(Get-AegisString 'menu.sections.maint_optimize_label'); Hint=(Get-AegisString 'menu.sections.maint_optimize_hint') }
+            @{ Value='Rebuild-SearchIndex';  Label=(Get-AegisString 'menu.sections.maint_search_label');   Hint=(Get-AegisString 'menu.sections.maint_search_hint') }
             @{ Type='Blank' }
-            @{ Type='Header'; Text='  Limpieza'; Color='Cyan' }
-            @{ Value='Show-CleaningMenu'; Label='Liberar espacio en disco'; Hint='Temporales y archivos residuales' }
-            @{ Value='Clear-SystemCaches'; Label='Limpiar cachés de Windows'; Hint='Elige qué cachés limpiar: DNS, ARP, iconos, Tienda, fuentes o SSL.' }
-            @{ Value='Clean-BrowserCaches'; Label='Limpiar cachés de navegadores'; Hint='Cierra los navegadores y borra sus archivos de caché tras tu confirmación.' }
-            @{ Value='Clear-RAMCache'; Label='Purgar RAM en espera (experimental)'; Hint='Solicita a Windows que libere las páginas de memoria en espera.' }
+            @{ Type='Header'; Text=(Get-AegisString 'menu.sections.maint_hdr_clean'); Color='Cyan' }
+            @{ Value='Show-CleaningMenu';    Label=(Get-AegisString 'menu.sections.maint_clean_disk_label');     Hint=(Get-AegisString 'menu.sections.maint_clean_disk_hint') }
+            @{ Value='Clear-SystemCaches';   Label=(Get-AegisString 'menu.sections.maint_clean_caches_label');   Hint=(Get-AegisString 'menu.sections.maint_clean_caches_hint') }
+            @{ Value='Clean-BrowserCaches';  Label=(Get-AegisString 'menu.sections.maint_clean_browsers_label'); Hint=(Get-AegisString 'menu.sections.maint_clean_browsers_hint') }
+            @{ Value='Clear-RAMCache';       Label=(Get-AegisString 'menu.sections.maint_clean_ram_label');      Hint=(Get-AegisString 'menu.sections.maint_clean_ram_hint') }
         ) }
-        @{ Value='APPS'; Label='Aplicaciones y servicios'; Hint='Instalación, inicio y servicios'; LastIndex=0; Items=@(
-            @{ Value='Show-SoftwareMenu'; Label='Instalar y actualizar software'; Hint='Descargar UniGetUI o instalarla con Winget' }
-            @{ Value='Manage-StartupApps'; Label='Programas de inicio'; Hint='Revisa qué aplicaciones se ejecutan al iniciar sesión.' }
-            @{ Value='Show-BloatwareMenu'; Label='Revisar aplicaciones preinstaladas'; Hint='Selecciona las aplicaciones preinstaladas que quieres quitar.' }
+        @{ Value='APPS'; Label=(Get-AegisString 'menu.sections.apps_label'); Hint=(Get-AegisString 'menu.sections.apps_hint'); LastIndex=0; Items=@(
+            @{ Value='Show-SoftwareMenu';          Label=(Get-AegisString 'menu.sections.apps_software_label'); Hint=(Get-AegisString 'menu.sections.apps_software_hint') }
+            @{ Value='Manage-StartupApps';         Label=(Get-AegisString 'menu.sections.apps_startup_label');  Hint=(Get-AegisString 'menu.sections.apps_startup_hint') }
+            @{ Value='Show-BloatwareMenu';         Label=(Get-AegisString 'menu.sections.apps_bloat_label');    Hint=(Get-AegisString 'menu.sections.apps_bloat_hint') }
             @{ Type='Blank' }
-            @{ Type='Header'; Text='  Servicios'; Color='Cyan' }
-            @{ Value='Manage-SystemServices'; Label='Servicios de Windows'; Hint='Revisa los servicios del sistema y sus opciones de inicio.' }
-            @{ Value='Manage-ThirdPartyServices'; Label='Servicios de aplicaciones'; Hint='Revisa los servicios instalados por programas de terceros.' }
+            @{ Type='Header'; Text=(Get-AegisString 'menu.sections.apps_hdr_services'); Color='Cyan' }
+            @{ Value='Manage-SystemServices';      Label=(Get-AegisString 'menu.sections.apps_svc_win_label');  Hint=(Get-AegisString 'menu.sections.apps_svc_win_hint') }
+            @{ Value='Manage-ThirdPartyServices';  Label=(Get-AegisString 'menu.sections.apps_svc_3p_label');   Hint=(Get-AegisString 'menu.sections.apps_svc_3p_hint') }
         ) }
-        @{ Value='CONFIG'; Label='Configuración del equipo'; Hint='Ajustes, controladores y administración'; LastIndex=0; Items=@(
-            @{ Value='Show-TweakManagerMenu'; Label='Ajustes de Windows'; Hint='Interfaz, privacidad y rendimiento' }
-            @{ Value='Show-DriverMenu'; Label='Administrar controladores'; Hint='Consulta, exporta o restaura los controladores del equipo.' }
-            @{ Value='Show-AdminMenu'; Label='Administración del sistema'; Hint='Tareas, perfiles y registros' }
+        @{ Value='CONFIG'; Label=(Get-AegisString 'menu.sections.config_label'); Hint=(Get-AegisString 'menu.sections.config_hint'); LastIndex=0; Items=@(
+            @{ Value='Show-TweakManagerMenu'; Label=(Get-AegisString 'menu.sections.config_tweaks_label');  Hint=(Get-AegisString 'menu.sections.config_tweaks_hint') }
+            @{ Value='Show-DriverMenu';       Label=(Get-AegisString 'menu.sections.config_drivers_label'); Hint=(Get-AegisString 'menu.sections.config_drivers_hint') }
+            @{ Value='Show-AdminMenu';        Label=(Get-AegisString 'menu.sections.config_admin_label');   Hint=(Get-AegisString 'menu.sections.config_admin_hint') }
         ) }
-        @{ Value='BACKUPS'; Label='Respaldos y recuperación'; Hint='Archivos y puntos de restauración'; LastIndex=0; Items=@(
-            @{ Value='Show-UserDataBackupMenu'; Label='Respaldar archivos de usuario'; Hint='Copia y verificación' }
-            @{ Value='Create-RestorePoint'; Label='Crear punto de restauración'; Hint='Configuración de Windows' }
+        @{ Value='BACKUPS'; Label=(Get-AegisString 'menu.sections.backups_label'); Hint=(Get-AegisString 'menu.sections.backups_hint'); LastIndex=0; Items=@(
+            @{ Value='Show-UserDataBackupMenu'; Label=(Get-AegisString 'menu.sections.backups_user_label');    Hint=(Get-AegisString 'menu.sections.backups_user_hint') }
+            @{ Value='Create-RestorePoint';     Label=(Get-AegisString 'menu.sections.backups_restore_label'); Hint=(Get-AegisString 'menu.sections.backups_restore_hint') }
         ) }
     )
 }
@@ -1306,7 +1366,7 @@ function Show-AegisSectionMenu {
         Write-Log -LogLevel INFO -Message "MENU: $($Section.Label) > $($tool.Label)"
         $handler = Get-Item -LiteralPath "Function:\$($tool.Value)" -ErrorAction SilentlyContinue
         if (-not $handler) {
-            $notice = "La herramienta «$($tool.Label)» no se cargó. Comprueba la carpeta Script y revisa Logs\Registro.log."
+            $notice = Get-AegisString 'menu.sections.tool_not_loaded' $tool.Label
             Write-Log -LogLevel WARN -Message "MENU: Función no disponible '$($tool.Value)'."
             continue
         }
@@ -1355,29 +1415,53 @@ function Invoke-MainMenuLoop {
         # String Final
         "$osName $edition $displayVer ($arch) - Build $build.$($reg.UBR)"
     } catch {
-        "Versión de Windows no disponible"
+        Get-AegisString 'menu.main.os_unavailable'
     }
 
-    $sections = @(Get-AegisNavigationSections)
-    $utilities = @(
-        @{ Value='LOGS'; Label='Registro de actividad'; Hint='Abre el archivo de registro de las operaciones de Aegis.'; Color='Gray' }
-        @{ Value='ABOUT'; Label='Acerca de Aegis'; Hint='Consulta la versión de la suite y los datos del desarrollador.'; Color='Gray' }
-        @{ Value='EXIT'; Label='Salir'; Hint='Cierra Aegis Phoenix Suite.'; Color='Gray' }
-    )
-    $mainItems = @(@{ Type='Header'; Text='  Herramientas'; Color='Cyan' }) + $sections +
-        @(@{ Type='Blank' }, @{ Type='Header'; Text='  Suite'; Color='Cyan' }) + $utilities
-    $options = $sections + $utilities
+    $sectionIndices = @{}
+    $buildMenuState = {
+        param([object[]]$PreviousSections = $null)
+        if ($null -ne $PreviousSections) {
+            foreach ($sec in $PreviousSections) {
+                $sectionIndices[$sec.Value] = $sec.LastIndex
+            }
+        }
+        $secList = @(Get-AegisNavigationSections)
+        foreach ($sec in $secList) {
+            if ($sectionIndices.ContainsKey($sec.Value)) {
+                $sec.LastIndex = $sectionIndices[$sec.Value]
+            }
+        }
+        $utilList = @(
+            @{ Value='LOGS';  Label=(Get-AegisString 'menu.utilities.logs_label');  Hint=(Get-AegisString 'menu.utilities.logs_hint'); Color='Gray' }
+            @{ Value='LANG';  Label=(Get-AegisString 'menu.utilities.lang_label');  Hint=(Get-AegisString 'menu.utilities.lang_hint' (Get-AegisLanguageDisplaySummary)); Color='Gray' }
+            @{ Value='ABOUT'; Label=(Get-AegisString 'menu.utilities.about_label'); Hint=(Get-AegisString 'menu.utilities.about_hint'); Color='Gray' }
+            @{ Value='EXIT';  Label=(Get-AegisString 'menu.utilities.exit_label');  Hint=(Get-AegisString 'menu.utilities.exit_hint'); Color='Gray' }
+        )
+        $items = @(@{ Type='Header'; Text=(Get-AegisString 'menu.main.header_tools'); Color='Cyan' }) + $secList +
+            @(@{ Type='Blank' }, @{ Type='Header'; Text=(Get-AegisString 'menu.main.header_suite'); Color='Cyan' }) + $utilList
+        return [pscustomobject]@{
+            Sections = $secList
+            MainItems = $items
+            Options = ($secList + $utilList)
+        }
+    }
+
+    $menuState = & $buildMenuState
+    $sections  = $menuState.Sections
+    $mainItems = $menuState.MainItems
+    $options   = $menuState.Options
     $lastIdx = 0
 
     while ($true) {
         Clear-Host
-        $account = @($env:COMPUTERNAME, $env:USERNAME, 'Administrador') | Where-Object { $_ }
-        Write-AegisMenuHeading -Title 'Inicio' -Context @(($account -join '  ·  '), $cachedSystemInfo)
+        $account = @($env:COMPUTERNAME, $env:USERNAME, (Get-AegisString 'menu.main.admin_badge')) | Where-Object { $_ }
+        Write-AegisMenuHeading -Title (Get-AegisString 'menu.main.heading_title') -Context @(($account -join '  ·  '), $cachedSystemInfo)
         if ($statusMessage) {
             Write-AegisWrappedHost $statusMessage -ForegroundColor $statusColor -Indent 2
             $statusMessage = ''
         }
-        $selection = Show-AegisConsoleMenu -Items $mainItems -DefaultIndex $lastIdx -Panel -AllowBack -BackValue 'EXIT' -FooterText '  ↑ ↓  Mover   ·   Enter  Abrir   ·   Esc  Salir'
+        $selection = Show-AegisConsoleMenu -Items $mainItems -DefaultIndex $lastIdx -Panel -AllowBack -BackValue 'EXIT' -FooterText (Get-AegisString 'menu.main.footer')
         $option = $options | Where-Object { $_.Value -eq $selection } | Select-Object -First 1
         if (-not $option -or $selection -eq 'EXIT') { return }
         $lastIdx = [array]::IndexOf($options, $option)
@@ -1389,20 +1473,26 @@ function Invoke-MainMenuLoop {
                 }
                 if (Test-Path -LiteralPath $logPathToOpen -PathType Leaf) {
                     Start-Process notepad.exe -ArgumentList "`"$logPathToOpen`""
-                    $statusMessage = 'Registro de actividad abierto.'
+                    $statusMessage = Get-AegisString 'menu.main.logs_opened'
                     $statusColor = 'Green'
                 } else {
-                    $statusMessage = 'Todavía no hay un registro de actividad.'
+                    $statusMessage = Get-AegisString 'menu.main.logs_empty'
                     $statusColor = 'Yellow'
                 }
             }
+            'LANG' {
+                if (Show-AegisLanguageSelector) {
+                    $menuState = & $buildMenuState $sections
+                    $sections  = $menuState.Sections
+                    $mainItems = $menuState.MainItems
+                    $options   = $menuState.Options
+                    $statusMessage = Get-AegisString 'menu.main.lang_changed' (Get-AegisLanguageDisplaySummary)
+                    $statusColor = 'Green'
+                }
+            }
             'ABOUT' {
-                $msg = "Aegis Phoenix Suite v$($script:Version)`n" +
-                       "Desarrollado por SOFTMAXTER`n`n" +
-                       "Email: softmaxter@hotmail.com`n" +
-                       "Blog: softmaxter.blogspot.com`n`n" +
-                       "Herramientas de diagnóstico y mantenimiento de Windows."
-                [System.Windows.Forms.MessageBox]::Show($msg, 'Acerca de Aegis', 0, 64) | Out-Null
+                $msg = Get-AegisString 'menu.main.about_msg' $script:Version
+                [System.Windows.Forms.MessageBox]::Show($msg, (Get-AegisString 'menu.main.about_title'), 0, 64) | Out-Null
             }
             default { Show-AegisSectionMenu -Section $option }
         }
@@ -1413,9 +1503,9 @@ function Invoke-MainMenuLoop {
 #  Verificacion de Privilegios de Administrador
 # =================================================================
 if (-NOT ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    Write-Warning "Este script necesita ser ejecutado como Administrador."
-    Write-Host "Por favor, cierra esta ventana, usa AegisPhoenixSuite.exe o selecciona 'Ejecutar como Administrador'."
-    Read-Host "Presiona Enter para salir."
+    Write-Warning (Get-AegisString 'startup.admin_required')
+    Write-Host (Get-AegisString 'startup.admin_hint')
+    Read-Host (Get-AegisString 'common.press_enter_exit')
     exit
 }
 
@@ -1425,6 +1515,31 @@ if (-NOT ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
 $Script:SingleInstanceMutexName  = "Global\SOFTMAXTER_AegisPhoenixSuite_SingleInstance"
 $Script:SingleInstanceMutex      = $null
 $Script:SingleInstanceMutexOwned = $false
+
+# Cargar motor de idiomas (i18n) antes de mensajes de arranque, mutex y updater
+$script:I18nBaseDir = if ($PSScriptRoot) { $PSScriptRoot } else { $PWD.Path }
+$script:I18nModulePath = Join-Path -Path $script:I18nBaseDir -ChildPath 'I18n.ps1'
+if (Test-Path -LiteralPath $script:I18nModulePath -PathType Leaf) {
+    . $script:I18nModulePath
+    $earlyPreferredLanguage = Get-AegisSavedLanguagePreference
+    [void](Initialize-AegisI18n -PreferredLanguage $earlyPreferredLanguage)
+} else {
+    function Get-AegisString {
+        param([Parameter(Mandatory = $true, Position = 0)][string]$Key, [Parameter(Position = 1, ValueFromRemainingArguments = $true)][object[]]$FormatArgs)
+        if ($FormatArgs -and $FormatArgs.Count -gt 0) {
+            return ("[$Key] " + ($FormatArgs -join ' '))
+        }
+        return "[$Key]"
+    }
+    Set-Alias -Name T -Value Get-AegisString -Scope Script -Force
+    function Test-AegisYesResponse { param([AllowNull()][string]$InputText) return ($null -ne $InputText -and $InputText.Trim().ToUpperInvariant() -in @('S','SI','SÍ','Y','YES')) }
+    function Test-AegisNoResponse { param([AllowNull()][string]$InputText) return ($null -ne $InputText -and $InputText.Trim().ToUpperInvariant() -in @('N','NO')) }
+    function Get-AegisLanguageDisplaySummary { return 'es (fallback)' }
+    function Show-AegisLanguageSelector { return $false }
+    function Get-AegisSavedLanguagePreference { return 'auto' }
+    function Save-AegisLanguagePreference { param([string]$LanguageCode = 'auto') return $false }
+    function Invoke-AegisWithBaseLanguage { param([Parameter(Mandatory = $true)][scriptblock]$ScriptBlock) return (& $ScriptBlock) }
+}
 
 try {
     $Script:SingleInstanceMutex = New-Object -TypeName System.Threading.Mutex -ArgumentList @($false, $Script:SingleInstanceMutexName) -ErrorAction Stop
@@ -1441,10 +1556,10 @@ catch {
     Release-SingleInstanceMutex
     # No cambiar a Local ni continuar sin bloqueo: seria una instancia sin
     # coordinacion con las que ya adquirieron el mutex global.
-    Write-AegisWrappedHost "`n[ERROR] No se pudo adquirir el bloqueo global de instancia unica." -ForegroundColor Red
-    Write-AegisWrappedHost "El programa no continuara para evitar conflictos en el Registro, servicios y respaldos del sistema." -ForegroundColor Yellow
-    Write-AegisWrappedHost "Detalle: $mutexError" -ForegroundColor Gray
-    Read-Host "Presiona Enter para salir."
+    Write-AegisWrappedHost (Get-AegisString 'startup.mutex_failed_1') -ForegroundColor Red
+    Write-AegisWrappedHost (Get-AegisString 'startup.mutex_failed_2') -ForegroundColor Yellow
+    Write-AegisWrappedHost (Get-AegisString 'startup.mutex_failed_detail' $mutexError) -ForegroundColor Gray
+    Read-Host (Get-AegisString 'common.press_enter_exit')
     exit 1
 }
 
@@ -1454,15 +1569,15 @@ if (-not $Script:SingleInstanceMutexOwned) {
     try { [System.Console]::Beep(400, 250) } catch {}
     Write-Host ""
     Write-Host "  =======================================================" -ForegroundColor Red
-    Write-Host "           !INSTANCIA EN EJECUCION DETECTADA!            " -ForegroundColor Yellow
+    Write-Host (Get-AegisString 'startup.instance_title') -ForegroundColor Yellow
     Write-Host "  =======================================================" -ForegroundColor Red
-    Write-Host "  Aegis Phoenix Suite ya se encuentra abierto en otra ventana." -ForegroundColor White
-    Write-Host "  Para evitar conflictos en el Registro, servicios y respaldos" -ForegroundColor Gray
-    Write-Host "  del sistema, no se permiten instancias simultaneas." -ForegroundColor Gray
+    Write-Host (Get-AegisString 'startup.instance_msg1') -ForegroundColor White
+    Write-Host (Get-AegisString 'startup.instance_msg2') -ForegroundColor Gray
+    Write-Host (Get-AegisString 'startup.instance_msg3') -ForegroundColor Gray
     Write-Host ""
 
     for ($sec = 3; $sec -ge 1; $sec--) {
-        Write-Host "`r  [!] Esta ventana se cerrara automaticamente en $sec segundo(s)... " -NoNewline -ForegroundColor Cyan
+        Write-Host (Get-AegisString 'startup.instance_countdown' $sec) -NoNewline -ForegroundColor Cyan
         Start-Sleep -Seconds 1
     }
     Write-Host ""
@@ -1520,7 +1635,7 @@ try {
     Write-Log -LogLevel INFO -Message "Aegis Phoenix Suite v$($script:Version) iniciado en modo Administrador."
 
     # --- CARGA DE CATALOGOS EXTERNOS ---
-    Write-Host "Cargando catalogos..."
+    Write-Host (Get-AegisString 'startup.loading_catalogs')
     try {
         . "$PSScriptRoot\Catalogos\Ajustes.ps1"
         . "$PSScriptRoot\Catalogos\Servicios.ps1"
@@ -1528,10 +1643,10 @@ try {
         . "$PSScriptRoot\Catalogos\EventSolutions.ps1"
     }
     catch {
-        Write-Error "Error critico: No se pudieron cargar los archivos de catalogo."
-        Write-Error "Asegurate de que 'Ajustes.ps1', 'Servicios.ps1', 'Bloatware.ps1' y 'EventSolutions.ps1' existen en la subcarpeta 'Catalogos'."
+        Write-Error (Get-AegisString 'startup.catalog_error1')
+        Write-Error (Get-AegisString 'startup.catalog_error2')
         Write-Log -LogLevel ERROR -Message "Error critico al cargar catalogos: $($_.Exception.Message)"
-        Read-Host "Presiona Enter para salir."
+        Read-Host (Get-AegisString 'common.press_enter_exit')
         Release-SingleInstanceMutex
         exit 1
     }
@@ -1581,16 +1696,16 @@ try {
     Write-Log -LogLevel INFO -Message "Modulos funcionales: $modulosCargados cargados | $($script:ModulosFallidos.Count) fallidos | $($modulosOmitidos.Count) omitidos."
 
     if ($modulosOmitidos.Count -gt 0) {
-        Write-Host "`n[ADVERTENCIA] Se omitieron $($modulosOmitidos.Count) archivo(s) por parecer copias duplicadas:" -ForegroundColor Yellow
+        Write-Host (Get-AegisString 'startup.dup_modules_warn' $modulosOmitidos.Count) -ForegroundColor Yellow
         foreach ($nombreOmitido in $modulosOmitidos) { Write-Host "  - $nombreOmitido" -ForegroundColor Yellow }
-        Write-Host "Revisa cual es la version correcta y elimina las demas manualmente.`n" -ForegroundColor Yellow
+        Write-Host (Get-AegisString 'startup.dup_modules_hint') -ForegroundColor Yellow
         Start-Sleep -Seconds 2
     }
 
     if ($script:ModulosFallidos.Count -gt 0) {
-        Write-Host "`n[ADVERTENCIA] $($script:ModulosFallidos.Count) modulo(s) no se cargaron correctamente:" -ForegroundColor Yellow
+        Write-Host (Get-AegisString 'startup.failed_modules_warn' $script:ModulosFallidos.Count) -ForegroundColor Yellow
         foreach ($nombreModulo in $script:ModulosFallidos) { Write-Host "  - $nombreModulo" -ForegroundColor Yellow }
-        Write-Host "Revisa Registro.log para mas detalles. Las opciones de esos modulos no estaran disponibles.`n" -ForegroundColor Yellow
+        Write-Host (Get-AegisString 'startup.failed_modules_hint') -ForegroundColor Yellow
         Start-Sleep -Seconds 2
     }
 
@@ -1606,9 +1721,9 @@ try {
     }
     catch {
         Write-Log -LogLevel ERROR -Message "CRASH FATAL EN MENU PRINCIPAL: $_"
-        Write-Error "Ocurrio un error inesperado en el nucleo del script."
+        Write-Error (Get-AegisString 'startup.fatal_crash')
         Write-Error $_
-        Read-Host "Presiona Enter para salir..."
+        Read-Host (Get-AegisString 'common.press_enter_exit')
     }
 }
 finally {

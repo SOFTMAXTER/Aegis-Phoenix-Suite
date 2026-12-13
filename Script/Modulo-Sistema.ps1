@@ -44,20 +44,20 @@ function Create-RestorePoint {
     # 1. Verificamos y aseguramos que la Proteccion del Sistema este habilitada en la unidad del sistema
     $sysDrive = if ([string]::IsNullOrWhiteSpace($env:SystemDrive)) { 'C:' } else { $env:SystemDrive }
     try {
-        Write-Host "[INFO] Verificando el estado de la Proteccion del Sistema en la unidad $sysDrive..." -ForegroundColor Gray
+        Write-Host (Get-AegisString 'system.restore.checking_protection' $sysDrive) -ForegroundColor Gray
         Enable-ComputerRestore -Drive "$sysDrive\" -ErrorAction Stop
     } catch {
-        Write-Error "No se pudo habilitar la Proteccion del Sistema en la unidad $sysDrive. Esta funcion es necesaria para crear puntos de restauracion."
-        Write-Error "Por favor, habilitala manualmente desde 'Propiedades del Sistema > Proteccion del Sistema'. Error: $($_.Exception.Message)"
-        Read-Host "`nOcurrio un error. Presiona Enter para continuar..."
+        Write-Error (Get-AegisString 'system.restore.err_enable_protection' $sysDrive)
+        Write-Error (Get-AegisString 'system.restore.err_enable_hint' $_.Exception.Message)
+        Read-Host (Get-AegisString 'system.restore.err_press_enter')
         return
     }
 
     # 2. Gestionamos el servicio VSS
     $vssService = Get-Service -Name VSS -ErrorAction SilentlyContinue
     if (-not $vssService) {
-        Write-Error "El servicio 'Volume Shadow Copy' (VSS) no se encuentra en este sistema."
-        Read-Host "`nPresiona Enter para continuar..."
+        Write-Error (Get-AegisString 'system.restore.err_vss_missing')
+        Read-Host (Get-AegisString 'common.press_enter_continue')
         return
     }
 
@@ -72,37 +72,37 @@ function Create-RestorePoint {
     try {
         if ($originalStartupType -eq 'Disabled') {
             $serviceNeedsChange = $true
-            Write-Host "[INFO] El servicio VSS esta deshabilitado. Habilitandolo temporalmente..." -ForegroundColor Gray
+            Write-Host (Get-AegisString 'system.restore.vss_enabling') -ForegroundColor Gray
             Set-Service -Name VSS -StartupType Manual -ErrorAction Stop
         }
         
         if ((Get-Service -Name VSS -ErrorAction Stop).Status -eq 'Stopped') {
             $serviceNeedsChange = $true
-            Write-Host "[INFO] Iniciando el servicio VSS..." -ForegroundColor Gray
+            Write-Host (Get-AegisString 'system.restore.vss_starting') -ForegroundColor Gray
             Start-Service -Name VSS -ErrorAction Stop
         }
 
         # 3. Creamos el punto de restauracion (capturando advertencias como el limite de 24h de Windows)
-        Write-Host "[+] Creando punto de restauracion. Esto puede tardar unos minutos..." -ForegroundColor Yellow
+        Write-Host (Get-AegisString 'system.restore.creating') -ForegroundColor Yellow
         $restoreWarnings = $null
         Checkpoint-Computer -Description "Aegis Phoenix Suite v$($script:Version)" -RestorePointType "MODIFY_SETTINGS" -WarningVariable restoreWarnings -ErrorAction Stop
         
         if (@($restoreWarnings).Count -gt 0) {
             $warnText = (@($restoreWarnings) | ForEach-Object { [string]$_ }) -join ' | '
-            Write-Warning "Windows omitio o limito la creacion del punto de restauracion (frecuencia maxima de 24 horas o politica del sistema): $warnText"
+            Write-Warning (Get-AegisString 'system.restore.warn_throttled' $warnText)
             Write-Log -LogLevel WARN -Message "SISTEMA: Checkpoint-Computer emitio advertencia: $warnText"
         } else {
-            Write-Host "[OK] Punto de restauracion creado exitosamente." -ForegroundColor Green
+            Write-Host (Get-AegisString 'system.restore.ok_created') -ForegroundColor Green
             Write-Log -LogLevel ACTION -Message "SISTEMA: Se creo un punto de restauracion."
         }
 
     } catch {
-        Write-Error "Fallo la creacion del punto de restauracion. Error: $($_.Exception.Message)"
+        Write-Error (Get-AegisString 'system.restore.err_failed' $_.Exception.Message)
         Write-Log -LogLevel ERROR -Message "SISTEMA: Fallo la creacion del punto de restauracion. Error: $($_.Exception.Message)"
     } finally {
         # 4. Restauramos el estado original del servicio
         if ($serviceNeedsChange) {
-            Write-Host "[INFO] Restaurando el estado original del servicio VSS..." -ForegroundColor Gray
+            Write-Host (Get-AegisString 'system.restore.vss_restoring') -ForegroundColor Gray
             
             try {
                 if ($null -ne $originalStartupType) {
@@ -113,14 +113,14 @@ function Create-RestorePoint {
                 if ($originalStatus -eq 'Stopped' -and $vssCurrent -and $vssCurrent.Status -eq 'Running') {
                     Stop-Service -Name VSS -ErrorAction SilentlyContinue
                 }
-                Write-Host "[OK] Estado del servicio VSS restaurado." -ForegroundColor Green
+                Write-Host (Get-AegisString 'system.restore.vss_restored') -ForegroundColor Green
             } catch {
-                Write-Warning "No se pudo restaurar el estado exacto del servicio VSS (StartType: $originalStartupType)."
+                Write-Warning (Get-AegisString 'system.restore.warn_vss_restore' $originalStartupType)
             }
         }
     }
 
-    Read-Host "`nProceso finalizado. Presiona Enter para volver a Respaldos y recuperación..."
+    Read-Host (Get-AegisString 'system.restore.done_prompt')
 }
 
 # =========================================================================================
@@ -209,20 +209,20 @@ function Get-AegisSfcOutcome {
 
 function Repair-SystemFiles {
     Clear-Host
-    Write-AegisMenuHeading -Title 'Reparar archivos de Windows' -Parent 'Mantenimiento y limpieza'
+    Write-AegisMenuHeading -Title (Get-AegisString 'system.repair.heading_title') -Parent (Get-AegisString 'system.heading_parent_maint')
     Write-Host ""
-    Write-Host "Esta utilidad ejecutara secuencialmente:" -ForegroundColor Yellow
-    Write-Host "   1. DISM ScanHealth    (Diagnostico de imagen)"
-    Write-Host "   2. DISM RestoreHealth (Reparacion de imagen - Si es necesario)"
-    Write-Host "   3. SFC /Scannow       (Reparacion de archivos de sistema)"
-    Write-Host "   4. CHKDSK             (Analisis del sistema de archivos NTFS - Opcional)"
+    Write-Host (Get-AegisString 'system.repair.intro') -ForegroundColor Yellow
+    Write-Host (Get-AegisString 'system.repair.step1_desc')
+    Write-Host (Get-AegisString 'system.repair.step2_desc')
+    Write-Host (Get-AegisString 'system.repair.step3_desc')
+    Write-Host (Get-AegisString 'system.repair.step4_desc')
     Write-Host ""
-    Write-Host "   [TIEMPO ESTIMADO]: 15 a 45 minutos." -ForegroundColor Gray
-    Write-Host "   [ADVERTENCIA]: El sistema puede ir lento durante el proceso." -ForegroundColor Red
+    Write-Host (Get-AegisString 'system.repair.est_time') -ForegroundColor Gray
+    Write-Host (Get-AegisString 'system.repair.slow_warn') -ForegroundColor Red
     Write-Host ""
 
     $repairItems = @(
-        @{ Value = 'CONTINUE'; Label = 'Continuar con la reparacion'; Color = 'Green' }
+        @{ Value = 'CONTINUE'; Label = (Get-AegisString 'system.repair.opt_continue'); Color = 'Green' }
     )
     $choice = [string](Show-AegisConsoleMenu -Items $repairItems -AllowBack -BackValue 'BACK')
 
@@ -233,7 +233,7 @@ function Repair-SystemFiles {
 
     # --- Inicio del proceso real ---
     Write-Log -LogLevel INFO -Message "Usuario confirmo inicio de la secuencia de reparacion (SFC/DISM/CHKDSK)."
-    Write-Host "`n[+] Iniciando la secuencia de reparacion..." -ForegroundColor Cyan
+    Write-Host (Get-AegisString 'system.repair.starting') -ForegroundColor Cyan
     
     $repairsMade = $false
     $chkdskScheduled = $false
@@ -243,17 +243,17 @@ function Repair-SystemFiles {
     $dismHealthBefore = [PSCustomObject]@{ State='Unknown'; RestartNeeded=$false; Error=$null }
 
     # --- PASO 1: Reparar la Imagen de Windows con DISM ---
-    Write-Host "`n[+] PASO 1/4: Ejecutando DISM para escanear la salud de la imagen..." -ForegroundColor Yellow
-    Write-Host "--- Salida en tiempo real de DISM /ScanHealth ---" -ForegroundColor DarkCyan
+    Write-Host (Get-AegisString 'system.repair.p1_title') -ForegroundColor Yellow
+    Write-Host (Get-AegisString 'system.repair.p1_stream') -ForegroundColor DarkCyan
     
     try {
         $dismScan = Invoke-AegisNativeProcess -FilePath 'DISM.exe' -ArgumentList @('/Online','/Cleanup-Image','/ScanHealth') -TimeoutSeconds 7200 -StreamOutput
         $dismScanSucceeded = $true
-        Write-Host "[OK] Escaneo de DISM completado (codigo $($dismScan.ExitCode))." -ForegroundColor Green
+        Write-Host (Get-AegisString 'system.repair.p1_done' $dismScan.ExitCode) -ForegroundColor Green
         Write-Log -LogLevel INFO -Message "REPAIR/DISM ScanHealth: Finalizo con codigo $($dismScan.ExitCode); salida mostrada en tiempo real."
     } catch {
         Write-Log -LogLevel WARN -Message "DISM: ScanHealth fallo: $($_.Exception.Message)"
-        Write-Warning "ScanHealth no pudo finalizar. Se intentara obtener el estado estructurado antes de decidir si reparar."
+        Write-Warning (Get-AegisString 'system.repair.p1_warn_fail')
     }
 
     $dismHealthBefore = Get-AegisOnlineImageHealth
@@ -265,67 +265,67 @@ function Repair-SystemFiles {
     $runRestoreHealth = $false
     switch ($dismHealthBefore.State) {
         'Healthy' {
-            Write-Host "[OK] Estado estructurado DISM: almacén de componentes saludable." -ForegroundColor Green
+            Write-Host (Get-AegisString 'system.repair.dism_healthy') -ForegroundColor Green
         }
         'Repairable' {
-            Write-Warning "DISM detecto corrupcion reparable en el almacen de componentes."
+            Write-Warning (Get-AegisString 'system.repair.dism_repairable')
             $runRestoreHealth = $true
         }
         'NonRepairable' {
-            Write-Error "DISM clasifico la imagen como no reparable automaticamente. Se requiere una fuente compatible con esta compilacion."
+            Write-Error (Get-AegisString 'system.repair.dism_nonrepairable')
             Write-Log -LogLevel ERROR -Message "REPAIR/DISM: ImageHealthState=NonRepairable."
             $issuesRemain = $true
         }
         default {
             $reason = if ($dismScanSucceeded) {
-                'ScanHealth termino, pero no fue posible obtener ImageHealthState.'
+                Get-AegisString 'system.repair.dism_unknown_after_scan'
             } else {
-                'ScanHealth y la consulta estructurada no pudieron determinar el estado.'
+                Get-AegisString 'system.repair.dism_unknown_both_failed'
             }
             Write-Warning $reason
-            $runRestoreHealth = ((Read-Host '¿Deseas ejecutar DISM RestoreHealth como intento de reparacion? (S/N)').ToUpperInvariant() -eq 'S')
+            $runRestoreHealth = Test-AegisYesResponse (Read-Host (Get-AegisString 'system.repair.prompt_restore_health'))
             if (-not $runRestoreHealth) { $issuesRemain = $true }
         }
     }
 
     # RestoreHealth solo se ejecuta ante corrupcion reparable o confirmacion
     # explicita cuando el estado estructurado no esta disponible.
-    Write-Host "`n[+] PASO 2/4: DISM RestoreHealth condicionado por el diagnostico..." -ForegroundColor Yellow
+    Write-Host (Get-AegisString 'system.repair.p2_title') -ForegroundColor Yellow
     if ($runRestoreHealth) {
-        Write-Host "--- Salida en tiempo real de DISM /RestoreHealth ---" -ForegroundColor DarkCyan
+        Write-Host (Get-AegisString 'system.repair.p2_stream') -ForegroundColor DarkCyan
         try {
             $dismRestore = Invoke-AegisNativeProcess -FilePath 'DISM.exe' -ArgumentList @('/Online','/Cleanup-Image','/RestoreHealth') -TimeoutSeconds 10800 -StreamOutput
-            Write-Host "[OK] RestoreHealth completado (codigo $($dismRestore.ExitCode))." -ForegroundColor Green
+            Write-Host (Get-AegisString 'system.repair.p2_done' $dismRestore.ExitCode) -ForegroundColor Green
             Write-Log -LogLevel INFO -Message "REPAIR/DISM RestoreHealth: Finalizo con codigo $($dismRestore.ExitCode); salida mostrada en tiempo real."
 
             $dismHealthAfter = Get-AegisOnlineImageHealth
             if ($dismHealthAfter.RestartNeeded) { $restartRecommended = $true }
             if ($dismHealthBefore.State -eq 'Repairable' -and $dismHealthAfter.State -eq 'Healthy') {
                 $repairsMade = $true
-                Write-Host "[OK] La corrupcion reparable fue corregida y el almacen quedo saludable." -ForegroundColor Green
+                Write-Host (Get-AegisString 'system.repair.p2_repaired') -ForegroundColor Green
             } elseif ($dismHealthAfter.State -eq 'Healthy') {
-                Write-Host "[OK] El estado posterior de la imagen es saludable; no se afirmara que hubo reparacion porque el estado inicial era desconocido." -ForegroundColor Green
+                Write-Host (Get-AegisString 'system.repair.p2_healthy_unknown') -ForegroundColor Green
             } elseif ($dismHealthAfter.State -in @('Repairable','NonRepairable')) {
                 $issuesRemain = $true
-                Write-Warning "RestoreHealth finalizo, pero el estado posterior sigue siendo '$($dismHealthAfter.State)'."
+                Write-Warning (Get-AegisString 'system.repair.p2_still_bad' $dismHealthAfter.State)
             } elseif ($dismHealthAfter.State -eq 'Unknown') {
                 $issuesRemain = $true
-                Write-Warning "RestoreHealth termino, pero no fue posible confirmar el estado final de la imagen."
+                Write-Warning (Get-AegisString 'system.repair.p2_unknown_after')
                 Write-Log -LogLevel WARN -Message "REPAIR/DISM: RestoreHealth codigo 0; estado posterior desconocido. $($dismHealthAfter.Error)"
             }
         } catch {
             $issuesRemain = $true
             Write-Log -LogLevel WARN -Message "DISM: RestoreHealth fallo: $($_.Exception.Message)"
-            Write-Warning "DISM no pudo completar RestoreHealth. Revisa el log antes de continuar."
+            Write-Warning (Get-AegisString 'system.repair.p2_warn_fail')
         }
     } else {
-        $skipReason = if ($dismHealthBefore.State -eq 'Healthy') { 'el almacen ya esta saludable' } else { 'no se autorizo o no corresponde la reparacion' }
-        Write-Host "[OMITIDO] RestoreHealth no se ejecutara porque $skipReason." -ForegroundColor Gray
+        $skipReason = if ($dismHealthBefore.State -eq 'Healthy') { Get-AegisString 'system.repair.skip_already_healthy' } else { Get-AegisString 'system.repair.skip_not_authorized' }
+        Write-Host (Get-AegisString 'system.repair.p2_skipped' $skipReason) -ForegroundColor Gray
     }
 
     # --- PASO 3: Reparar Archivos del Sistema con SFC ---
-    Write-Host "`n[+] PASO 3/4: Ejecutando SFC para verificar los archivos del sistema..." -ForegroundColor Yellow
-    Write-Host "--- Salida en tiempo real de SFC /Scannow ---" -ForegroundColor DarkCyan
+    Write-Host (Get-AegisString 'system.repair.p3_title') -ForegroundColor Yellow
+    Write-Host (Get-AegisString 'system.repair.p3_stream') -ForegroundColor DarkCyan
     $cbsPath = Join-Path $env:SystemRoot 'Logs\CBS\CBS.log'
     [long]$cbsOffset = 0
     if (Test-Path -LiteralPath $cbsPath -PathType Leaf) {
@@ -339,139 +339,140 @@ function Repair-SystemFiles {
 
         switch ($sfcOutcome) {
             'Healthy' {
-                Write-Host "[OK] SFC no registro reparaciones ni archivos sin corregir." -ForegroundColor Green
+                Write-Host (Get-AegisString 'system.repair.sfc_healthy') -ForegroundColor Green
                 Write-Log -LogLevel INFO -Message "REPAIR/SFC: Estado=Healthy; codigo $($sfcResult.ExitCode)."
             }
             'Repaired' {
                 $repairsMade = $true
                 $restartRecommended = $true
-                Write-Host "[REPARADO] SFC corrigio archivos protegidos del sistema." -ForegroundColor Green
+                Write-Host (Get-AegisString 'system.repair.sfc_repaired') -ForegroundColor Green
                 Write-Log -LogLevel ACTION -Message "REPAIR/SFC: Estado=Repaired; codigo $($sfcResult.ExitCode)."
             }
             'Unrepaired' {
                 $issuesRemain = $true
-                Write-Warning "SFC detecto archivos que no pudo reparar. Revisa CBS.log para conocer los componentes afectados."
+                Write-Warning (Get-AegisString 'system.repair.sfc_unrepaired')
                 Write-Log -LogLevel ERROR -Message "REPAIR/SFC: Estado=Unrepaired; codigo $($sfcResult.ExitCode)."
             }
             'TimedOut' {
                 $issuesRemain = $true
-                Write-Warning "SFC excedio el tiempo maximo y fue detenido."
+                Write-Warning (Get-AegisString 'system.repair.sfc_timeout')
                 Write-Log -LogLevel ERROR -Message "REPAIR/SFC: Estado=TimedOut."
             }
             'Failed' {
                 $issuesRemain = $true
-                Write-Warning "SFC no pudo completar la operacion (codigo $($sfcResult.ExitCode))."
+                Write-Warning (Get-AegisString 'system.repair.sfc_failed' $sfcResult.ExitCode)
                 Write-Log -LogLevel ERROR -Message "REPAIR/SFC: Estado=Failed; codigo $($sfcResult.ExitCode)."
             }
             default {
                 $issuesRemain = $true
-                Write-Warning "SFC termino, pero CBS.log no permitio clasificar de forma fiable si hubo reparaciones."
+                Write-Warning (Get-AegisString 'system.repair.sfc_unknown')
                 Write-Log -LogLevel WARN -Message "REPAIR/SFC: Estado=Unknown; codigo $($sfcResult.ExitCode)."
             }
         }
     } catch {
         $issuesRemain = $true
-        Write-Warning "No se pudo ejecutar o clasificar SFC: $($_.Exception.Message)"
+        Write-Warning (Get-AegisString 'system.repair.sfc_error' $_.Exception.Message)
         Write-Log -LogLevel ERROR -Message "REPAIR/SFC: Fallo no controlado: $($_.Exception.Message)"
     }
 
     # --- PASO 4 (UNIVERSAL): CHKDSK PROFUNDO ---
-    Write-Host "`n[+] PASO 4/4 (OPCIONAL): Comprobacion de disco adaptada al sistema" -ForegroundColor Cyan
-    Write-Host "    CHKDSK /scan analiza NTFS en linea. Solo se ofrecera una reparacion al reiniciar si el codigo lo requiere." -ForegroundColor Gray
+    Write-Host (Get-AegisString 'system.repair.p4_title') -ForegroundColor Cyan
+    Write-Host (Get-AegisString 'system.repair.p4_desc') -ForegroundColor Gray
     
-    $chkdskChoice = Read-Host "`nDeseas ejecutar ahora el analisis en linea CHKDSK /scan? (S/N)"
+    $chkdskChoice = Read-Host (Get-AegisString 'system.repair.prompt_chkdsk')
     
-    if ($chkdskChoice.ToUpper() -eq 'S') {
+    if (Test-AegisYesResponse $chkdskChoice) {
         try {
             $driveLetter = $env:SystemDrive.TrimEnd(':')
             $volume = Get-Volume -DriveLetter $driveLetter -ErrorAction Stop
-            if ($volume.FileSystem -ne 'NTFS') { throw "CHKDSK /scan solo se habilita para NTFS; detectado: $($volume.FileSystem)." }
-            Write-Host "--- Salida en tiempo real de CHKDSK $env:SystemDrive /scan ---" -ForegroundColor DarkCyan
+            if ($volume.FileSystem -ne 'NTFS') { throw (Get-AegisString 'system.repair.err_not_ntfs' $volume.FileSystem) }
+            Write-Host (Get-AegisString 'system.repair.p4_stream' $env:SystemDrive) -ForegroundColor DarkCyan
             $scanResult = Invoke-AegisNativeProcess -FilePath 'chkdsk.exe' -ArgumentList @($env:SystemDrive, '/scan') -TimeoutSeconds 7200 -ValidExitCodes @(0,1,2) -StreamOutput -NoThrow
 
             $offerOfflineRepair = $false
             switch ([int]$scanResult.ExitCode) {
                 0 {
-                    Write-Host "[OK] CHKDSK no encontro errores en el volumen." -ForegroundColor Green
+                    Write-Host (Get-AegisString 'system.repair.chkdsk_ok') -ForegroundColor Green
                     Write-Log -LogLevel INFO -Message "REPAIR/CHKDSK: Codigo 0; sin errores."
                 }
                 1 {
                     $repairsMade = $true
-                    Write-Host "[REPARADO] CHKDSK encontro errores y los corrigio en linea." -ForegroundColor Green
+                    Write-Host (Get-AegisString 'system.repair.chkdsk_repaired') -ForegroundColor Green
                     Write-Log -LogLevel ACTION -Message "REPAIR/CHKDSK: Codigo 1; errores encontrados y corregidos."
                 }
                 2 {
                     $issuesRemain = $true
                     $offerOfflineRepair = $true
-                    Write-Warning "CHKDSK devolvio codigo 2: hubo limpieza o no se pudo completar una correccion sin /f."
+                    Write-Warning (Get-AegisString 'system.repair.chkdsk_code2')
                     Write-Log -LogLevel WARN -Message "REPAIR/CHKDSK: Codigo 2; se ofrecera reparacion al reiniciar."
                 }
                 3 {
                     $issuesRemain = $true
                     $offerOfflineRepair = $true
-                    Write-Warning "CHKDSK no pudo verificar o corregir todos los errores (codigo 3)."
+                    Write-Warning (Get-AegisString 'system.repair.chkdsk_code3')
                     Write-Log -LogLevel ERROR -Message "REPAIR/CHKDSK: Codigo 3; errores no corregidos."
                 }
                 default {
                     $issuesRemain = $true
                     $offerOfflineRepair = $true
-                    $failureReason = if ($scanResult.TimedOut) { 'tiempo de espera agotado' } else { "codigo $($scanResult.ExitCode)" }
-                    Write-Warning "CHKDSK no finalizo correctamente: $failureReason."
+                    $failureReason = if ($scanResult.TimedOut) { Get-AegisString 'system.repair.chkdsk_timeout_reason' } else { Get-AegisString 'system.repair.chkdsk_code_reason' $scanResult.ExitCode }
+                    Write-Warning (Get-AegisString 'system.repair.chkdsk_failed' $failureReason)
                     Write-Log -LogLevel ERROR -Message "REPAIR/CHKDSK: Fallo con $failureReason."
                 }
             }
 
             if ($offerOfflineRepair) {
-                $scheduleChoice = Read-Host "¿Deseas programar la comprobacion y reparacion NTFS para el siguiente arranque? (S/N)"
-                if ($scheduleChoice.ToUpperInvariant() -eq 'S') {
+                $scheduleChoice = Read-Host (Get-AegisString 'system.repair.prompt_schedule_chkdsk')
+                if (Test-AegisYesResponse $scheduleChoice) {
                     # Marcar el volumen como sucio y habilitar su comprobacion al arranque para que autochk realmente se ejecute
                     Invoke-AegisNativeProcess -FilePath 'fsutil.exe' -ArgumentList @('dirty', 'set', $env:SystemDrive) -TimeoutSeconds 60 | Out-Null
                     Invoke-AegisNativeProcess -FilePath 'chkntfs.exe' -ArgumentList @('/C', $env:SystemDrive) -TimeoutSeconds 60 | Out-Null
-                    Write-Host "[OK] Comprobacion NTFS programada para el siguiente arranque (dirty bit establecido + chkntfs /C)." -ForegroundColor Green
+                    Write-Host (Get-AegisString 'system.repair.chkdsk_scheduled') -ForegroundColor Green
                     Write-Log -LogLevel ACTION -Message "REPAIR: Se programo comprobacion de $env:SystemDrive con fsutil dirty set y chkntfs /C."
                     $chkdskScheduled = $true
                 } else {
-                    Write-Warning "La reparacion pendiente no fue programada."
+                    Write-Warning (Get-AegisString 'system.repair.chkdsk_not_scheduled')
                 }
             }
         } catch {
             $issuesRemain = $true
-            Write-Error "Error al invocar CHKDSK: $($_.Exception.Message)"
+            Write-Error (Get-AegisString 'system.repair.chkdsk_err' $_.Exception.Message)
             Write-Log -LogLevel ERROR -Message "REPAIR/CHKDSK: $($_.Exception.Message)"
         }
     } else {
-        Write-Host "   - Analisis de disco omitido por el usuario." -ForegroundColor Gray
+        Write-Host (Get-AegisString 'system.repair.chkdsk_skipped') -ForegroundColor Gray
     }
 
     # --- Conclusion ---
-    Write-Host "`n[+] Secuencia de reparacion completada." -ForegroundColor Green
+    Write-Host (Get-AegisString 'system.repair.completed') -ForegroundColor Green
 
     if ($issuesRemain) {
-        Write-Warning "Quedaron incidencias sin confirmar o sin reparar. Revisa Registro.log, DISM.log y CBS.log."
+        Write-Warning (Get-AegisString 'system.repair.issues_remain')
     }
 
     if ($chkdskScheduled -or $restartRecommended) {
         $msg = if ($chkdskScheduled) {
-            "Se programo una comprobacion de disco para el siguiente arranque."
+            Get-AegisString 'system.repair.rec_chkdsk'
         } else {
-            "Una reparacion indico que es recomendable reiniciar para completar los cambios."
+            Get-AegisString 'system.repair.rec_reboot'
         }
-        Write-Host "[RECOMENDACION] $msg" -ForegroundColor Cyan
-        $choice = Read-Host "`nDeseas reiniciar ahora? (S/N)"
-        if ($choice.ToUpper() -eq 'S') {
-            Write-Host "Reiniciando el sistema en 60 segundos..." -ForegroundColor Yellow
-            Invoke-AegisNativeProcess -FilePath 'shutdown.exe' -ArgumentList @('/r','/t','60','/c','Aegis Phoenix: reinicio para completar mantenimiento') -TimeoutSeconds 30 | Out-Null
-            Write-Host "Puedes cancelar durante la cuenta regresiva ejecutando: shutdown /a" -ForegroundColor Cyan
+        Write-Host (Get-AegisString 'system.repair.rec_prefix' $msg) -ForegroundColor Cyan
+        $choice = Read-Host (Get-AegisString 'system.repair.prompt_reboot')
+        if (Test-AegisYesResponse $choice) {
+            Write-Host (Get-AegisString 'system.repair.rebooting') -ForegroundColor Yellow
+            Invoke-AegisNativeProcess -FilePath 'shutdown.exe' -ArgumentList @('/r','/t','60','/c',(Get-AegisString 'system.repair.shutdown_comment')) -TimeoutSeconds 30 | Out-Null
+            Write-Host (Get-AegisString 'system.repair.reboot_cancel_hint') -ForegroundColor Cyan
         }
     } elseif ($repairsMade) {
-        Write-Host "[OK] Se realizaron reparaciones y no se detecto un reinicio pendiente." -ForegroundColor Green
+        Write-Host (Get-AegisString 'system.repair.done_repaired_no_reboot') -ForegroundColor Green
     } elseif (-not $issuesRemain) {
-        Write-Host "[OK] No se detectaron daños que requieran reparacion o reinicio." -ForegroundColor Green
+        Write-Host (Get-AegisString 'system.repair.done_healthy') -ForegroundColor Green
     } else {
-        Write-Host "[INFO] No se programo un reinicio automatico." -ForegroundColor Gray
+        Write-Host (Get-AegisString 'system.repair.done_no_reboot') -ForegroundColor Gray
     }
 
-    Read-Host "`nPresiona Enter para volver..."
+    Write-Host ""
+    Read-Host (Get-AegisString 'common.press_enter_back')
 }
 
 # ===================================================================
@@ -484,10 +485,10 @@ function Clear-RAMCache {
     
     Write-Log -LogLevel INFO -Message "SISTEMA: Usuario abrio la funcion experimental de purgado de memoria Standby."
     
-    Write-Host "`n[EXPERIMENTAL] Purgado de Memoria Standby" -ForegroundColor Yellow
-    Write-Warning "Usa una API no documentada de Windows. La memoria en espera es cache util y vaciarla puede REDUCIR el rendimiento."
-    Write-Warning "No es una optimizacion rutinaria; usala solo para diagnosticar presion de memoria despues de medir el sistema."
-    if ((Read-Host "Escribe EXPERIMENTAL para continuar").ToUpperInvariant() -ne 'EXPERIMENTAL') { return }
+    Write-Host (Get-AegisString 'system.ram.title') -ForegroundColor Yellow
+    Write-Warning (Get-AegisString 'system.ram.warn1')
+    Write-Warning (Get-AegisString 'system.ram.warn2')
+    if ((Read-Host (Get-AegisString 'system.ram.prompt_confirm')).ToUpperInvariant() -ne 'EXPERIMENTAL') { return }
 
     # --- 1. MOTOR C# NATIVO PARA GESTION DE MEMORIA ---
     $csharpMemoryPurger = @"
@@ -583,7 +584,7 @@ function Clear-RAMCache {
         try {
             Add-Type -TypeDefinition $csharpMemoryPurger -Language CSharp
         } catch {
-            Write-Error "   [ERROR] No se pudo compilar el motor de purgado en memoria: $($_.Exception.Message)"
+            Write-Error (Get-AegisString 'system.ram.err_compile' $_.Exception.Message)
             Write-Log -LogLevel ERROR -Message "RAM CLEAN: Error compilando AegisMemoryPurger."
             return
         }
@@ -591,11 +592,11 @@ function Clear-RAMCache {
 
     # --- 2. MEDICION PREVIA (Snapshot) ---
     $ramBefore = (Get-CimInstance -ClassName Win32_OperatingSystem).FreePhysicalMemory
-    Write-Host "   - RAM Disponible Inicial: $([math]::Round($ramBefore / 1KB, 0)) MB" -ForegroundColor Gray
+    Write-Host (Get-AegisString 'system.ram.initial_ram' ([math]::Round($ramBefore / 1KB, 0))) -ForegroundColor Gray
 
     # --- 3. EJECUCION DE PURGADO ---
-    if ($PSCmdlet.ShouldProcess("Memoria del Sistema", "Purgar lista de espera (Motor Nativo)")) {
-        Write-Host "   - Inyectando instruccion al Kernel de Windows..." -ForegroundColor DarkGray
+    if ($PSCmdlet.ShouldProcess((Get-AegisString 'system.ram.should_target'), (Get-AegisString 'system.ram.should_action'))) {
+        Write-Host (Get-AegisString 'system.ram.purging') -ForegroundColor DarkGray
         
         $success = [AegisMemoryPurger]::ExecutePurge()
         
@@ -612,18 +613,19 @@ function Clear-RAMCache {
             
             $freedMB = [math]::Round($freedKB / 1KB, 0)
             
-            Write-Host "`n   [EXITO] Operacion finalizada." -ForegroundColor Green
-            Write-Host "   -> Memoria Recuperada: " -NoNewline
+            Write-Host (Get-AegisString 'system.ram.success') -ForegroundColor Green
+            Write-Host (Get-AegisString 'system.ram.recovered_label') -NoNewline
             Write-Host "$freedMB MB" -ForegroundColor Yellow
             
             Write-Log -LogLevel ACTION -Message "RAM CLEAN: Se purgo la memoria Standby con API nativa. Recuperados aprox: $freedMB MB."
         } else {
-            Write-Error "   [FALLO] El Kernel rechazo la orden. Asegurate de ejecutar como Administrador real."
+            Write-Error (Get-AegisString 'system.ram.err_kernel')
             Write-Log -LogLevel ERROR -Message "RAM CLEAN: NtSetSystemInformation devolvio un error."
         }
     }
     
-    Read-Host "`nPresiona Enter para volver..."
+    Write-Host ""
+    Read-Host (Get-AegisString 'common.press_enter_back')
 }
 
 # ===================================================================
@@ -633,21 +635,21 @@ function Clear-RAMCache {
 function Clear-SystemCaches {
     Write-Log -LogLevel INFO -Message "CACHES: Usuario entro al menu de caches del sistema."
 
-    $cacheItems = @(
-        @{ Value = 'DNS';   Label = 'Limpiar Cache DNS (Resolucion de Nombres)'; Color = 'White'; Details = @("       (Soluciona 'No se puede acceder al sitio web')"); SpaceAfter = $true }
-        @{ Value = 'ARP';   Label = 'Limpiar Cache ARP (Tablas de Ruta Local)'; Color = 'White'; Details = @('       (Soluciona conflictos de IP y problemas de LAN)'); SpaceAfter = $true }
-        @{ Value = 'ICONS'; Label = 'Reconstruir Cache de Iconos y Miniaturas'; Color = 'White'; Details = @('       (Repara iconos blancos o corruptos. Reinicia Explorer)'); SpaceAfter = $true }
-        @{ Value = 'STORE'; Label = 'Limpiar Cache de la Tienda (Microsoft Store)'; Color = 'White'; Details = @('       (Soluciona errores de descarga/actualizacion de apps)'); SpaceAfter = $true }
-        @{ Value = 'FONTS'; Label = 'Limpiar Cache de Fuentes (Font Cache)'; Color = 'White'; Details = @('       (Soluciona texto corrupto o fuentes que no cargan)'); SpaceAfter = $true }
-        @{ Value = 'SSL';   Label = 'Limpiar Cache de Certificados SSL (Cryptnet)'; Color = 'White'; Details = @('       (Soluciona errores de seguridad en navegadores)'); SpaceAfter = $true }
-        @{ Type = 'Separator'; Text = '-------------------------------------------------------'; Color = 'DarkGray' }
-        @{ Value = 'ALL';   Label = 'Ejecutar TODO (Limpieza Completa)'; Color = 'Yellow' }
-    )
     $lastIdx = 0
 
     while ($true) {
+        $cacheItems = @(
+            @{ Value = 'DNS';   Label = (Get-AegisString 'system.caches.opt_dns_label');   Color = 'White'; Details = @((Get-AegisString 'system.caches.opt_dns_detail'));   SpaceAfter = $true }
+            @{ Value = 'ARP';   Label = (Get-AegisString 'system.caches.opt_arp_label');   Color = 'White'; Details = @((Get-AegisString 'system.caches.opt_arp_detail'));   SpaceAfter = $true }
+            @{ Value = 'ICONS'; Label = (Get-AegisString 'system.caches.opt_icons_label'); Color = 'White'; Details = @((Get-AegisString 'system.caches.opt_icons_detail')); SpaceAfter = $true }
+            @{ Value = 'STORE'; Label = (Get-AegisString 'system.caches.opt_store_label'); Color = 'White'; Details = @((Get-AegisString 'system.caches.opt_store_detail')); SpaceAfter = $true }
+            @{ Value = 'FONTS'; Label = (Get-AegisString 'system.caches.opt_fonts_label'); Color = 'White'; Details = @((Get-AegisString 'system.caches.opt_fonts_detail')); SpaceAfter = $true }
+            @{ Value = 'SSL';   Label = (Get-AegisString 'system.caches.opt_ssl_label');   Color = 'White'; Details = @((Get-AegisString 'system.caches.opt_ssl_detail'));   SpaceAfter = $true }
+            @{ Type = 'Separator'; Text = '-------------------------------------------------------'; Color = 'DarkGray' }
+            @{ Value = 'ALL';   Label = (Get-AegisString 'system.caches.opt_all_label');   Color = 'Yellow' }
+        )
         Clear-Host
-        Write-AegisMenuHeading -Title 'Limpiar cachés de Windows' -Parent 'Mantenimiento y limpieza'
+        Write-AegisMenuHeading -Title (Get-AegisString 'system.caches.heading_title') -Parent (Get-AegisString 'system.heading_parent_maint')
         Write-Host ""
 
         $choice = [string](Show-AegisConsoleMenu -Items $cacheItems -AllowBack -BackValue 'BACK' -DefaultIndex $lastIdx)
@@ -669,14 +671,14 @@ function Clear-SystemCaches {
 
         # --- EJECUCION DE TAREAS CON COMPROBACIONES ---
         if ($tasks.Count -gt 0) {
-            Write-Host "`n[+] Iniciando operaciones..." -ForegroundColor Yellow
+            Write-Host (Get-AegisString 'system.caches.starting') -ForegroundColor Yellow
             
             foreach ($task in $tasks) {
-                Write-Host "   Processing: $task..." -ForegroundColor DarkGray
+                Write-Host (Get-AegisString 'system.caches.processing_task' $task) -ForegroundColor DarkGray
                 try {
                     switch ($task) {
                         "DNS" {
-                            Write-Host "   - Limpiando Cache DNS..." -NoNewline
+                            Write-Host (Get-AegisString 'system.caches.dns_cleaning') -NoNewline
                             $dnsSuccess = $false
                             
                             # Intento 1: Cmdlet Moderno
@@ -690,42 +692,42 @@ function Clear-SystemCaches {
                             }
 
                             if ($dnsSuccess) {
-                                Write-Host " [OK]" -ForegroundColor Green
+                                Write-Host (Get-AegisString 'system.caches.tag_ok') -ForegroundColor Green
                                 Write-Log -LogLevel ACTION -Message "CACHES: DNS limpiado exitosamente."
                             } else {
-                                Write-Host " [FALLO]" -ForegroundColor Red
+                                Write-Host (Get-AegisString 'system.caches.tag_failed') -ForegroundColor Red
                                 Write-Log -LogLevel ERROR -Message "CACHES: Fallo al limpiar DNS."
                             }
                         }
 
                         "ARP" {
-                            Write-Host "   - Limpiando Tabla ARP..." -NoNewline
+                            Write-Host (Get-AegisString 'system.caches.arp_cleaning') -NoNewline
                             # Ejecucion y captura de error
                             $proc = Invoke-AegisNativeProcess -FilePath 'netsh.exe' -ArgumentList @('interface','ip','delete','arpcache') -TimeoutSeconds 30 -NoThrow
                             
                             if ($proc.ExitCode -eq 0) {
-                                Write-Host " [OK]" -ForegroundColor Green
+                                Write-Host (Get-AegisString 'system.caches.tag_ok') -ForegroundColor Green
                             } elseif ($proc.ExitCode -eq 1) {
-                                Write-Host " [REQUIERE ELEVACION]" -ForegroundColor Red
+                                Write-Host (Get-AegisString 'system.caches.tag_elevate') -ForegroundColor Red
                             } else {
-                                Write-Host " [ERROR CODE: $($proc.ExitCode)]" -ForegroundColor Red
+                                Write-Host (Get-AegisString 'system.caches.tag_error_code' $proc.ExitCode) -ForegroundColor Red
                             }
                         }
 
                         "SSL" {
-                            Write-Host "   - Limpiando Cache SSL (Cryptnet)..." -NoNewline
+                            Write-Host (Get-AegisString 'system.caches.ssl_cleaning') -NoNewline
                             $proc = Invoke-AegisNativeProcess -FilePath 'certutil.exe' -ArgumentList @('-urlcache','*','delete') -TimeoutSeconds 120 -NoThrow
                             
                             if ($proc.ExitCode -eq 0) {
-                                Write-Host " [OK]" -ForegroundColor Green
+                                Write-Host (Get-AegisString 'system.caches.tag_ok') -ForegroundColor Green
                             } else {
-                                Write-Host " [ADVERTENCIA]" -ForegroundColor Yellow
-                                Write-Host "     (Es posible que la cache ya estuviera vacia)" -ForegroundColor Gray
+                                Write-Host (Get-AegisString 'system.caches.tag_warning') -ForegroundColor Yellow
+                                Write-Host (Get-AegisString 'system.caches.ssl_maybe_empty') -ForegroundColor Gray
                             }
                         }
 
                         "FONTS" {
-                            Write-Host "`n   - Limpiando Cache de Fuentes..." -ForegroundColor Cyan
+                            Write-Host (Get-AegisString 'system.caches.fonts_cleaning') -ForegroundColor Cyan
                             
                             $svcName = "FontCache"
                             $svc = Get-Service $svcName -ErrorAction SilentlyContinue
@@ -733,7 +735,7 @@ function Clear-SystemCaches {
 
                             # 1. Detener Servicio
                             if ($wasRunning) {
-                                Write-Host "     * Deteniendo servicio de cache..." -ForegroundColor Gray
+                                Write-Host (Get-AegisString 'system.caches.fonts_stopping') -ForegroundColor Gray
                                 Stop-Service $svcName -Force -ErrorAction SilentlyContinue
                                 Start-Sleep -Milliseconds 500
                             }
@@ -748,25 +750,25 @@ function Clear-SystemCaches {
                                     }
                                     $remaining = @(Get-ChildItem -LiteralPath $fontCachePath -Filter "*.dat" -File -ErrorAction SilentlyContinue)
                                     if ($remaining.Count -eq 0) {
-                                        Write-Host "     * Archivos .dat eliminados." -ForegroundColor Green
+                                        Write-Host (Get-AegisString 'system.caches.fonts_deleted') -ForegroundColor Green
                                     } else {
-                                        Write-Host "     * Algunos archivos estaban bloqueados ($($remaining.Count) restantes)." -ForegroundColor Yellow
+                                        Write-Host (Get-AegisString 'system.caches.fonts_locked' $remaining.Count) -ForegroundColor Yellow
                                     }
                                 } else {
-                                    Write-Host "     * No se encontraron archivos de cache." -ForegroundColor Gray
+                                    Write-Host (Get-AegisString 'system.caches.fonts_none') -ForegroundColor Gray
                                 }
                             }
                             
                             # 3. Reiniciar Servicio (solo si estaba corriendo)
                             if ($wasRunning) {
                                 Start-Service $svcName -ErrorAction SilentlyContinue
-                                Write-Host "     [OK] Servicio reiniciado." -ForegroundColor Green
+                                Write-Host (Get-AegisString 'system.caches.fonts_restarted') -ForegroundColor Green
                             }
                         }
 
                         "ICONS" {
-                            Write-Host "`n   - Reconstruyendo Cache de Iconos..." -ForegroundColor Cyan
-                            Write-Host "     * Reiniciando Explorador de Windows..." -ForegroundColor Yellow
+                            Write-Host (Get-AegisString 'system.caches.icons_cleaning') -ForegroundColor Cyan
+                            Write-Host (Get-AegisString 'system.caches.icons_restarting_explorer') -ForegroundColor Yellow
                             
                             # Comprobación de seguridad antes de matar Explorer
                             try {
@@ -788,24 +790,24 @@ function Clear-SystemCaches {
                                         Write-Log -LogLevel WARN -Message "CACHES: No se pudo eliminar '$($item.FullName)': $($_.Exception.Message)"
                                     }
                                 }
-                                Write-Host "     * Bases de datos purgadas: $deletedCount" -ForegroundColor Gray
+                                Write-Host (Get-AegisString 'system.caches.icons_purged' $deletedCount) -ForegroundColor Gray
                             } catch {
-                                Write-Warning "     No se pudo detener el Explorador o acceder a los archivos."
+                                Write-Warning (Get-AegisString 'system.caches.icons_warn_fail')
                             } finally {
                                 # Dar breve margen a AutoRestartShell para evitar duplicar explorer.exe
                                 Start-Sleep -Milliseconds 500
                                 if (-not (Get-Process -Name "explorer" -ErrorAction SilentlyContinue)) {
                                     Start-Process "explorer.exe"
-                                    Write-Host "     [OK] Explorador reiniciado." -ForegroundColor Green
+                                    Write-Host (Get-AegisString 'system.caches.icons_explorer_restarted') -ForegroundColor Green
                                 } else {
-                                    Write-Host "     [OK] Explorador restaurado automaticamente por Windows." -ForegroundColor Green
+                                    Write-Host (Get-AegisString 'system.caches.icons_explorer_auto') -ForegroundColor Green
                                 }
                             }
                         }
 
                         "STORE" {
-                            Write-Host "`n   - Reseteando Microsoft Store (WSReset)..." -ForegroundColor Cyan
-                            Write-Host "     (Se abrira una ventana externa, no la cierres...)" -ForegroundColor Gray
+                            Write-Host (Get-AegisString 'system.caches.store_resetting') -ForegroundColor Cyan
+                            Write-Host (Get-AegisString 'system.caches.store_hint') -ForegroundColor Gray
                             
                             try {
                                 # Usamos Start-Process para monitorear
@@ -819,22 +821,22 @@ function Clear-SystemCaches {
                                 }
                                 
                                 if ($p.HasExited) {
-                                    Write-Host "     [OK] Comando finalizado." -ForegroundColor Green
+                                    Write-Host (Get-AegisString 'system.caches.store_done') -ForegroundColor Green
                                 } else {
-                                    Write-Host "     [INFO] WSReset sigue ejecutandose en segundo plano." -ForegroundColor Yellow
+                                    Write-Host (Get-AegisString 'system.caches.store_bg') -ForegroundColor Yellow
                                 }
                             } catch {
-                                Write-Error "     Fallo al iniciar WSReset."
+                                Write-Error (Get-AegisString 'system.caches.store_err')
                             }
                         }
                     }
                 } catch {
-                    Write-Error "     [ERROR FATAL] Fallo en modulo $task : $($_.Exception.Message)"
+                    Write-Error (Get-AegisString 'system.caches.err_fatal' $task $_.Exception.Message)
                 }
             }
 
-            Write-Host "`n[FIN] Operaciones completadas." -ForegroundColor Green
-            Read-Host "Presiona Enter para continuar..."
+            Write-Host (Get-AegisString 'system.caches.all_done') -ForegroundColor Green
+            Read-Host (Get-AegisString 'common.press_enter_continue')
         }
     }
 }
@@ -881,10 +883,7 @@ function Optimize-Drives {
     }
 
     # Header del Log
-    $headerInfo = "REPORTE DE OPTIMIZACION DE ALMACENAMIENTO`r`n" +
-                  "Fecha: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')`r`n" +
-                  "Equipo: $env:COMPUTERNAME | Usuario: $env:USERNAME`r`n" +
-                  "Sistema: $((Get-CimInstance Win32_OperatingSystem).Caption)"
+    $headerInfo = Get-AegisString 'system.drives.log_header' (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') $env:COMPUTERNAME $env:USERNAME ((Get-CimInstance Win32_OperatingSystem).Caption)
     Write-LogFile $headerInfo -IsHeader $true
 
     # --- FUNCIONES INTERNAS ---
@@ -921,7 +920,7 @@ function Optimize-Drives {
     }
     $trimKnown = ($null -ne $trimMatch -and $trimMatch.Success)
     $isTrimEnabledGlobal = ($trimKnown -and $trimMatch.Groups[1].Value -eq '0')
-    $trimLabelGlobal = if (-not $trimKnown) { "DESCONOCIDO" } elseif ($isTrimEnabledGlobal) { "ON (Habilitado)" } else { "OFF (Deshabilitado)" }
+    $trimLabelGlobal = if (-not $trimKnown) { Get-AegisString 'system.drives.trim_unknown' } elseif ($isTrimEnabledGlobal) { Get-AegisString 'system.drives.trim_on' } else { Get-AegisString 'system.drives.trim_off' }
     $trimColorGlobal = if (-not $trimKnown) { "Yellow" } elseif ($isTrimEnabledGlobal) { "Green" } else { "Red" }
 
     # --- BUCLE PRINCIPAL ---
@@ -929,7 +928,7 @@ function Optimize-Drives {
         $volumes = @(Get-Volume | Where-Object { $_.DriveType -eq 'Fixed' -and $_.DriveLetter } | Sort-Object DriveLetter)
 
         if ($volumes.Count -eq 0) {
-            Write-Warning "No se detectaron unidades fijas."
+            Write-Warning (Get-AegisString 'system.drives.warn_no_fixed')
             return
         }
 
@@ -939,23 +938,24 @@ function Optimize-Drives {
             $letter = $vol.DriveLetter
             $type = Get-MediaTypeInternal -Letter $letter
             $isDirty = Test-VolumeDirtyInternal -Letter $letter
-            $integrityStr = if ($isDirty) { "CORRUPTO" } else { "Sano" }
+            $integrityStr = if ($isDirty) { Get-AegisString 'system.drives.integrity_corrupt' } else { Get-AegisString 'system.drives.integrity_healthy' }
             
             $totalGB = [math]::Round($vol.Size / 1GB, 2)
             $freeGB  = [math]::Round($vol.SizeRemaining / 1GB, 2)
 
             $trimStatus = "N/A"
             if ($type -eq 'SSD' -or $type -eq 'Virtual' -or $type -eq 'Tiered') {
-                if ($isTrimEnabledGlobal) { $trimStatus = "Activo" } else { $trimStatus = "Inactivo" }
+                if ($isTrimEnabledGlobal) { $trimStatus = Get-AegisString 'system.drives.trim_active' } else { $trimStatus = Get-AegisString 'system.drives.trim_inactive' }
             } else { $trimStatus = "-" }
 
-            $blStatus = "Desbloqueado"
+            $blStatus = Get-AegisString 'system.drives.bl_unlocked'
+            $isLocked = $false
             $bl = $null
             try {
                 $bl = Get-BitLockerVolume -MountPoint "$($letter):" -ErrorAction SilentlyContinue
                 if ($bl) {
-                    if ($bl.ProtectionStatus -eq 'On' -and $bl.LockStatus -eq 'Locked') { $blStatus = "BLOQUEADO" }
-                    elseif ($bl.ProtectionStatus -eq 'On') { $blStatus = "Cifrado" }
+                    if ($bl.ProtectionStatus -eq 'On' -and $bl.LockStatus -eq 'Locked') { $blStatus = Get-AegisString 'system.drives.bl_locked'; $isLocked = $true }
+                    elseif ($bl.ProtectionStatus -eq 'On') { $blStatus = Get-AegisString 'system.drives.bl_encrypted' }
                 }
             } catch {
                 Write-Log -LogLevel WARN -Message "UNIDADES: BitLocker no disponible para '$letter`:': $($_.Exception.Message)"
@@ -963,26 +963,26 @@ function Optimize-Drives {
 
             $driveList += [PSCustomObject]@{
                 Letter    = $letter
-                Label     = if ($vol.FileSystemLabel) { $vol.FileSystemLabel } else { "Sin Etiqueta" }
+                Label     = if ($vol.FileSystemLabel) { $vol.FileSystemLabel } else { Get-AegisString 'system.drives.no_label' }
                 Total     = $totalGB
                 Free      = $freeGB
                 Type      = $type
                 Integrity = $integrityStr
                 BLStatus  = $blStatus
                 IsDirty   = $isDirty
-                IsLocked  = ($blStatus -eq "BLOQUEADO")
+                IsLocked  = $isLocked
                 Trim      = $trimStatus
             }
         }
 
         Clear-Host
-        Write-AegisMenuHeading -Title 'Analizar y optimizar unidades' -Parent 'Mantenimiento y limpieza'
-        Write-Host "   Estado Global TRIM (OS): $trimLabelGlobal" -ForegroundColor $trimColorGlobal
-        Write-Host "   Archivo de Log: $logFileName" -ForegroundColor Gray
+        Write-AegisMenuHeading -Title (Get-AegisString 'system.drives.heading_title') -Parent (Get-AegisString 'system.heading_parent_maint')
+        Write-Host (Get-AegisString 'system.drives.global_trim' $trimLabelGlobal) -ForegroundColor $trimColorGlobal
+        Write-Host (Get-AegisString 'system.drives.log_file' $logFileName) -ForegroundColor Gray
         Write-Host ""
 
         $fmt = "{0,-3} | {1,-12} | {2,-8} | {3,-10} | {4,-10} | {5,-10} | {6,-8} | {7}"
-        Write-Host ("   " + ($fmt -f "Ltr", "Etiqueta", "Tipo", "Total (GB)", "Libre (GB)", "Integridad", "TRIM", "BitLocker")) -ForegroundColor DarkGray
+        Write-Host ("   " + ($fmt -f (Get-AegisString 'system.drives.col_ltr'), (Get-AegisString 'system.drives.col_label'), (Get-AegisString 'system.drives.col_type'), (Get-AegisString 'system.drives.col_total'), (Get-AegisString 'system.drives.col_free'), (Get-AegisString 'system.drives.col_integrity'), (Get-AegisString 'system.drives.col_trim'), (Get-AegisString 'system.drives.col_bitlocker'))) -ForegroundColor DarkGray
         Write-Host ("-" * 105) -ForegroundColor DarkGray
 
         $driveMenuItems = [System.Collections.Generic.List[hashtable]]::new()
@@ -999,8 +999,8 @@ function Optimize-Drives {
             $driveMenuItems.Add(@{ Value = "DRV:$i"; Label = $rowText; Color = $rowColor })
         }
         $driveMenuItems.Add(@{ Type = 'Blank' })
-        $driveMenuItems.Add(@{ Value = 'ALL_OPT'; Label = 'Optimizar TODAS (Lote Completo)'; Color = 'Green' })
-        $driveMenuItems.Add(@{ Value = 'ALL_ANA'; Label = 'Analizar TODAS (Solo Diagnostico)'; Color = 'Yellow' })
+        $driveMenuItems.Add(@{ Value = 'ALL_OPT'; Label = (Get-AegisString 'system.drives.opt_all_optimize'); Color = 'Green' })
+        $driveMenuItems.Add(@{ Value = 'ALL_ANA'; Label = (Get-AegisString 'system.drives.opt_all_analyze'); Color = 'Yellow' })
 
         $choice = [string](Show-AegisConsoleMenu -Items $driveMenuItems.ToArray() -AllowBack -BackValue 'BACK')
 
@@ -1016,11 +1016,11 @@ function Optimize-Drives {
                 $found = $driveList[$index]
                 $targets = @($found)
                 Write-Host ""
-                Write-Host "   Has seleccionado la Unidad ($($found.Letter):):" -ForegroundColor Cyan
+                Write-Host (Get-AegisString 'system.drives.selected_drive' $found.Letter) -ForegroundColor Cyan
                 Write-Host ""
                 $subItems = @(
-                    @{ Value = 'OPT';  Label = 'Optimizar (Ejecutar ReTrim/Defrag)'; Color = 'Green' }
-                    @{ Value = 'ANA';  Label = 'Analizar (Ver estado de fragmentacion)'; Color = 'Yellow' }
+                    @{ Value = 'OPT';  Label = (Get-AegisString 'system.drives.sub_optimize'); Color = 'Green' }
+                    @{ Value = 'ANA';  Label = (Get-AegisString 'system.drives.sub_analyze'); Color = 'Yellow' }
                 )
                 $subChoice = [string](Show-AegisConsoleMenu -Items $subItems -AllowBack -BackValue 'BACK')
                 if ($subChoice -eq 'ANA') { $analyzeOnly = $true }
@@ -1030,47 +1030,47 @@ function Optimize-Drives {
 
         # --- EJECUCION ---
         foreach ($item in $targets) {
-            Write-Dual "`n[+] Procesando Unidad $($item.Letter): ($($item.Type))..." -Color Yellow
-            Write-LogFile "`r`n--- INICIO OPERACION: Unidad $($item.Letter) ($($item.Type)) ---"
+            Write-Dual (Get-AegisString 'system.drives.processing_drive' $item.Letter $item.Type) -Color Yellow
+            Write-LogFile (Get-AegisString 'system.drives.log_op_start' $item.Letter $item.Type)
             
-            if ($item.IsLocked) { Write-Dual "   [OMITIDO] Unidad bloqueada por BitLocker." -Color Magenta; continue }
-            if ($item.IsDirty) { Write-Dual "   [PELIGRO] Unidad corrupta. Ejecuta CHKDSK primero." -Color Red; continue }
+            if ($item.IsLocked) { Write-Dual (Get-AegisString 'system.drives.skip_bitlocker') -Color Magenta; continue }
+            if ($item.IsDirty) { Write-Dual (Get-AegisString 'system.drives.skip_dirty') -Color Red; continue }
 
             try {
                 $params = @{ DriveLetter = $item.Letter; ErrorAction = "Stop"; Verbose = $true }
                 $cmdOutputRaw = $null
 
                 if ($analyzeOnly) {
-                    Write-Dual "   - Iniciando Analisis..." -Color Cyan
+                    Write-Dual (Get-AegisString 'system.drives.analyzing') -Color Cyan
                     $params.Add("Analyze", $true)
                     
                     # Captura Salida
                     $cmdOutputRaw = Optimize-Volume @params 4>&1 | Out-String
                     Write-Dual "   ------------------------------------------------" -Color DarkGray
-                    Write-Dual "   [RESULTADO] Analisis completado por Optimize-Volume." -Color Green
-                    Write-Dual "   [DETALLE] Consulta la salida tecnica del log; no se interpreta texto localizado." -Color Gray
+                    Write-Dual (Get-AegisString 'system.drives.analyze_done') -Color Green
+                    Write-Dual (Get-AegisString 'system.drives.analyze_detail') -Color Gray
                     Write-Dual "   ------------------------------------------------" -Color DarkGray
-                    Write-Dual "   [OK] Analisis finalizado." -Color Green
+                    Write-Dual (Get-AegisString 'system.drives.analyze_ok') -Color Green
 
                 } else {
                     # Logica de Optimizacion
                     if ($item.Type -eq 'SSD') {
                         if (-not $isTrimEnabledGlobal) {
-                            Write-Dual "   [AVISO] TRIM global aparece deshabilitado. Aegis no cambiara esta politica automaticamente." -Color Yellow
+                            Write-Dual (Get-AegisString 'system.drives.warn_trim_disabled') -Color Yellow
                         }
-                        Write-Dual "   - Ejecutando Retrim (Flash)..." -Color Cyan
+                        Write-Dual (Get-AegisString 'system.drives.run_retrim') -Color Cyan
                         $params.Add("ReTrim", $true)
                     } elseif ($item.Type -eq 'HDD') {
-                        Write-Dual "   - Ejecutando Desfragmentacion..." -Color Cyan
+                        Write-Dual (Get-AegisString 'system.drives.run_defrag') -Color Cyan
                         $params.Add("Defrag", $true)
                     } elseif ($item.Type -eq 'Virtual') {
-                        Write-Dual "   - Ejecutando Slab Consolidation..." -Color Cyan
+                        Write-Dual (Get-AegisString 'system.drives.run_slab') -Color Cyan
                         $params.Add("SlabConsolidate", $true)
                     } elseif ($item.Type -eq 'Tiered') {
-                        Write-Dual "   - Ejecutando Tier Optimization..." -Color Cyan
+                        Write-Dual (Get-AegisString 'system.drives.run_tier') -Color Cyan
                         $params.Add("TierOptimize", $true)
                     } else {
-                        Write-Dual "   - Ejecutando optimizacion estandar..." -Color Gray
+                        Write-Dual (Get-AegisString 'system.drives.run_normal') -Color Gray
                         $params.Add("Normal", $true)
                     }
                     
@@ -1079,16 +1079,16 @@ function Optimize-Drives {
                     
                     if ($item.Type -eq 'SSD') {
                         # SSDs no suelen dar reporte de fragmentacion tras retrim
-                        Write-Dual "   [REPORTE] Operacion TRIM completada exitosamente." -Color Green
+                        Write-Dual (Get-AegisString 'system.drives.report_trim_ok') -Color Green
                     } else {
-                        Write-Dual "   [REPORTE] Optimizacion completada." -Color Green
+                        Write-Dual (Get-AegisString 'system.drives.report_opt_ok') -Color Green
                     }
 
-                    Write-Dual "   [OK] Finalizado." -Color Green
+                    Write-Dual (Get-AegisString 'system.drives.op_done') -Color Green
                 }
 
                 if (-not [string]::IsNullOrWhiteSpace($cmdOutputRaw)) {
-                    Write-LogFile "DETALLES TECNICOS DE WINDOWS:"
+                    Write-LogFile (Get-AegisString 'system.drives.log_tech_details')
                     Write-LogFile "-----------------------------"
                     Write-LogFile $cmdOutputRaw
                     Write-LogFile "-----------------------------"
@@ -1097,15 +1097,14 @@ function Optimize-Drives {
             } catch {
                 $errMsg = $_.Exception.Message
                 if ($errMsg -match "not supported|no.*compatible|no.*admit|no.*soportad") {
-                    Write-Dual "   [AVISO] Operacion no soportada por el hardware." -Color Yellow
+                    Write-Dual (Get-AegisString 'system.drives.warn_unsupported') -Color Yellow
                 } else {
                     Write-Dual "   [ERROR] $errMsg" -Color Red
                 }
             }
         }
         
-        Write-Host ""
-        Read-Host "Presiona Enter para continuar..."
+        Read-Host (Get-AegisString 'common.press_enter_continue')
     }
 }
 
@@ -1119,7 +1118,7 @@ function Generate-SystemReport {
 
     # --- 1. CONFIGURACION DEL FORMULARIO ---
     $form = New-Object System.Windows.Forms.Form
-    $form.Text = "Aegis Phoenix - Centro de Diagnostico de Energia"
+    $form.Text = Get-AegisString 'system.power.form_title'
     $form.Size = New-Object System.Drawing.Size(800, 550)
     $form.StartPosition = "CenterScreen"
     $form.FormBorderStyle = "FixedDialog"
@@ -1129,7 +1128,7 @@ function Generate-SystemReport {
 
     # --- 2. ENCABEZADO ---
     $lblTitle = New-Object System.Windows.Forms.Label
-    $lblTitle.Text = "Diagnosticos de Energia y Hardware"
+    $lblTitle.Text = Get-AegisString 'system.power.header_title'
     $lblTitle.Font = New-Object System.Drawing.Font("Segoe UI", 14, [System.Drawing.FontStyle]::Bold)
     $lblTitle.Location = New-Object System.Drawing.Point(20, 20)
     $lblTitle.AutoSize = $true
@@ -1137,7 +1136,7 @@ function Generate-SystemReport {
     $form.Controls.Add($lblTitle)
 
     $lblSub = New-Object System.Windows.Forms.Label
-    $lblSub.Text = "Genera reportes detallados sobre la salud de la bateria, eficiencia y suspension."
+    $lblSub.Text = Get-AegisString 'system.power.header_sub'
     $lblSub.Location = New-Object System.Drawing.Point(25, 55)
     $lblSub.AutoSize = $true
     $lblSub.ForeColor = [System.Drawing.Color]::Silver
@@ -1145,7 +1144,7 @@ function Generate-SystemReport {
 
     # --- 3. CONTENEDOR DE OPCIONES ---
     $grpOptions = New-Object System.Windows.Forms.GroupBox
-    $grpOptions.Text = "Selecciona un Reporte"
+    $grpOptions.Text = Get-AegisString 'system.power.grp_title'
     $grpOptions.Location = New-Object System.Drawing.Point(20, 90)
     $grpOptions.Size = New-Object System.Drawing.Size(740, 280)
     $grpOptions.ForeColor = [System.Drawing.Color]::LightGray
@@ -1153,7 +1152,7 @@ function Generate-SystemReport {
 
     # -- OPCION A: ENERGY REPORT --
     $btnEnergy = New-Object System.Windows.Forms.Button
-    $btnEnergy.Text = "Reporte de Eficiencia (Energy)"
+    $btnEnergy.Text = Get-AegisString 'system.power.btn_energy'
     $btnEnergy.Location = New-Object System.Drawing.Point(30, 40)
     $btnEnergy.Size = New-Object System.Drawing.Size(250, 50)
     $btnEnergy.BackColor = [System.Drawing.Color]::FromArgb(60, 60, 60)
@@ -1163,14 +1162,14 @@ function Generate-SystemReport {
     $grpOptions.Controls.Add($btnEnergy)
 
     $lblEnergy = New-Object System.Windows.Forms.Label
-    $lblEnergy.Text = "Analiza el comportamiento del sistema, busca errores de hardware USB y consumo excesivo."
+    $lblEnergy.Text = Get-AegisString 'system.power.lbl_energy'
     $lblEnergy.Location = New-Object System.Drawing.Point(300, 45)
     $lblEnergy.Size = New-Object System.Drawing.Size(400, 40)
     $grpOptions.Controls.Add($lblEnergy)
 
     # Selector de Duracion
     $lblDur = New-Object System.Windows.Forms.Label
-    $lblDur.Text = "Duracion (seg):"
+    $lblDur.Text = Get-AegisString 'system.power.lbl_duration'
     $lblDur.Location = New-Object System.Drawing.Point(30, 100)
     $lblDur.AutoSize = $true
     $grpOptions.Controls.Add($lblDur)
@@ -1187,7 +1186,7 @@ function Generate-SystemReport {
 
     # -- OPCION B: BATTERY REPORT --
     $btnBattery = New-Object System.Windows.Forms.Button
-    $btnBattery.Text = "Reporte de Bateria (Health)"
+    $btnBattery.Text = Get-AegisString 'system.power.btn_battery'
     $btnBattery.Location = New-Object System.Drawing.Point(30, 150)
     $btnBattery.Size = New-Object System.Drawing.Size(250, 50)
     $btnBattery.BackColor = [System.Drawing.Color]::FromArgb(60, 60, 60)
@@ -1197,14 +1196,14 @@ function Generate-SystemReport {
     $grpOptions.Controls.Add($btnBattery)
 
     $lblBattery = New-Object System.Windows.Forms.Label
-    $lblBattery.Text = "Historial de uso, capacidad real vs diseño y ciclos de carga."
+    $lblBattery.Text = Get-AegisString 'system.power.lbl_battery'
     $lblBattery.Location = New-Object System.Drawing.Point(300, 155)
     $lblBattery.Size = New-Object System.Drawing.Size(400, 40)
     $grpOptions.Controls.Add($lblBattery)
 
     # -- OPCION C: SLEEP STUDY --
     $btnSleep = New-Object System.Windows.Forms.Button
-    $btnSleep.Text = "Sleep Study (Suspension)"
+    $btnSleep.Text = Get-AegisString 'system.power.btn_sleep'
     $btnSleep.Location = New-Object System.Drawing.Point(30, 210)
     $btnSleep.Size = New-Object System.Drawing.Size(250, 50)
     $btnSleep.BackColor = [System.Drawing.Color]::FromArgb(60, 60, 60)
@@ -1214,7 +1213,7 @@ function Generate-SystemReport {
     $grpOptions.Controls.Add($btnSleep)
 
     $lblSleep = New-Object System.Windows.Forms.Label
-    $lblSleep.Text = "Diagnostica drenaje de bateria durante la suspension (Modern Standby)."
+    $lblSleep.Text = Get-AegisString 'system.power.lbl_sleep'
     $lblSleep.Location = New-Object System.Drawing.Point(300, 215)
     $lblSleep.Size = New-Object System.Drawing.Size(400, 40)
     $grpOptions.Controls.Add($lblSleep)
@@ -1228,14 +1227,14 @@ function Generate-SystemReport {
     $form.Controls.Add($progressBar)
 
     $lblStatus = New-Object System.Windows.Forms.Label
-    $lblStatus.Text = "Listo para analizar."
+    $lblStatus.Text = Get-AegisString 'system.power.status_ready'
     $lblStatus.Location = New-Object System.Drawing.Point(20, 420)
     $lblStatus.AutoSize = $true
     $lblStatus.ForeColor = [System.Drawing.Color]::Yellow
     $form.Controls.Add($lblStatus)
 
     $btnOpenFolder = New-Object System.Windows.Forms.Button
-    $btnOpenFolder.Text = "Abrir Carpeta"
+    $btnOpenFolder.Text = Get-AegisString 'system.power.btn_open_folder'
     $btnOpenFolder.Location = New-Object System.Drawing.Point(560, 450)
     $btnOpenFolder.Size = New-Object System.Drawing.Size(200, 40)
     $btnOpenFolder.BackColor = [System.Drawing.Color]::FromArgb(50, 50, 50)
@@ -1244,7 +1243,7 @@ function Generate-SystemReport {
     $form.Controls.Add($btnOpenFolder)
 
     $btnCancelAnalysis = New-Object System.Windows.Forms.Button
-    $btnCancelAnalysis.Text = 'Cancelar analisis'
+    $btnCancelAnalysis.Text = Get-AegisString 'system.power.btn_cancel'
     $btnCancelAnalysis.Location = New-Object System.Drawing.Point(340, 450)
     $btnCancelAnalysis.Size = New-Object System.Drawing.Size(200, 40)
     $btnCancelAnalysis.BackColor = [System.Drawing.Color]::Maroon
@@ -1284,7 +1283,7 @@ function Generate-SystemReport {
             $progressBar.Value = [Math]::Min($secondsElapsed, $progressBar.Maximum)
 
             # Actualizar Texto (Cuenta Regresiva)
-            $lblStatus.Text = "Analizando... Quedan $secondsRemaining segundos."
+            $lblStatus.Text = Get-AegisString 'system.power.status_remaining' $secondsRemaining
         }
 
         # Verificar si el proceso sigue vivo
@@ -1309,16 +1308,16 @@ function Generate-SystemReport {
 
         # Analizar resultados
         if ($exitCode -eq 0 -and (Test-Path -LiteralPath $powerState.ActiveReportPath)) {
-            $lblStatus.Text = "Reporte generado con exito."
+            $lblStatus.Text = Get-AegisString 'system.power.status_success'
             $lblStatus.ForeColor = [System.Drawing.Color]::LightGreen
             
-            if ([System.Windows.Forms.MessageBox]::Show("Reporte generado exitosamente.`n`nDeseas abrirlo ahora?", "Completado", 'YesNo', 'Information') -eq 'Yes') {
+            if ([System.Windows.Forms.MessageBox]::Show((Get-AegisString 'system.power.msg_open_report'), (Get-AegisString 'common.completed'), 'YesNo', 'Information') -eq 'Yes') {
                 Start-Process -FilePath $powerState.ActiveReportPath
             }
         } else {
-            $lblStatus.Text = "Fallo al generar el reporte."
+            $lblStatus.Text = Get-AegisString 'system.power.status_failed'
             $lblStatus.ForeColor = [System.Drawing.Color]::Salmon
-            [System.Windows.Forms.MessageBox]::Show("El comando fallo.`nAsegurate de ejecutar como Administrador.`nCodigo: $exitCode", "Error", 0, 16) | Out-Null
+            [System.Windows.Forms.MessageBox]::Show((Get-AegisString 'system.power.msg_cmd_failed' $exitCode), (Get-AegisString 'common.error'), 0, 16) | Out-Null
         }
         $progressBar.Visible = $false
         $progressBar.Value = 0
@@ -1340,19 +1339,19 @@ function Generate-SystemReport {
         switch ($Type) {
             'Energy' {
                 $duration = [int]$numDuration.Value
-                $lblStatus.Text = "Iniciando analisis de ENERGIA ($duration seg)..."
+                $lblStatus.Text = Get-AegisString 'system.power.status_start_energy' $duration
                 $powerState.ActiveReportPath = Join-Path $diagDir "Energy_Report_$date.html"
                 $cmdArgs = "/energy /output `"$($powerState.ActiveReportPath)`" /duration $duration"
             }
             'Battery' {
                 $duration = 5 # Estimado visual
-                $lblStatus.Text = "Generando reporte de BATERIA..."
+                $lblStatus.Text = Get-AegisString 'system.power.status_start_battery'
                 $powerState.ActiveReportPath = Join-Path $diagDir "Battery_Report_$date.html"
                 $cmdArgs = "/batteryreport /output `"$($powerState.ActiveReportPath)`""
             }
             'Sleep' {
                 $duration = 5 # Estimado visual
-                $lblStatus.Text = "Analizando SUSPENSION..."
+                $lblStatus.Text = Get-AegisString 'system.power.status_start_sleep'
                 $powerState.ActiveReportPath = Join-Path $diagDir "Sleep_Study_$date.html"
                 $cmdArgs = "/sleepstudy /output `"$($powerState.ActiveReportPath)`""
             }
@@ -1382,7 +1381,7 @@ function Generate-SystemReport {
             [void]$powerState.ActiveProcess.Handle
             $monitorTimer.Start()
         } catch {
-            $lblStatus.Text = "Error al iniciar proceso: $_"
+            $lblStatus.Text = Get-AegisString 'system.power.status_start_err' $_
             $lblStatus.ForeColor = [System.Drawing.Color]::Red
             $progressBar.Visible = $false
             $progressBar.Value = 0
@@ -1401,10 +1400,10 @@ function Generate-SystemReport {
         if ($powerState.ActiveProcess -and -not $powerState.ActiveProcess.HasExited) {
             try {
                 Stop-Process -Id $powerState.ActiveProcess.Id -Force -ErrorAction Stop
-                $lblStatus.Text = 'Analisis cancelado por el usuario.'
+                $lblStatus.Text = Get-AegisString 'system.power.status_cancelled'
                 $lblStatus.ForeColor = [System.Drawing.Color]::Orange
             } catch {
-                $lblStatus.Text = "No se pudo cancelar: $($_.Exception.Message)"
+                $lblStatus.Text = Get-AegisString 'system.power.status_cancel_err' $_.Exception.Message
             } finally {
                 try { $powerState.ActiveProcess.Dispose() } catch { }
                 $powerState.ActiveProcess = $null
@@ -1465,11 +1464,11 @@ function Rebuild-SearchIndex {
     param()
 
     Write-Log -LogLevel INFO -Message "MANTENIMIENTO: Usuario inicio la reconstruccion del indice de busqueda."
-    Write-Host "`n[+] Reconstruyendo el Indice de Busqueda de Windows..." -ForegroundColor Cyan
-    Write-Warning "Esta operacion eliminara la base de datos de busqueda actual (.edb)."
-    Write-Warning "El sistema tardara un tiempo en volver a indexar tus archivos (puede haber consumo de CPU)."
+    Write-Host (Get-AegisString 'system.search.starting') -ForegroundColor Cyan
+    Write-Warning (Get-AegisString 'system.search.warn1')
+    Write-Warning (Get-AegisString 'system.search.warn2')
 
-    if (-not ($PSCmdlet.ShouldProcess("Base de Datos de Busqueda", "Eliminar y Regenerar desde Cero"))) { 
+    if (-not ($PSCmdlet.ShouldProcess((Get-AegisString 'system.search.should_target1'), (Get-AegisString 'system.search.should_action1')))) { 
         return 
     }
 
@@ -1484,7 +1483,7 @@ function Rebuild-SearchIndex {
 
     try {
         # 1. Detener el servicio Windows Search
-        Write-Host "   - Deteniendo servicio Windows Search (WSearch)..." -ForegroundColor Gray
+        Write-Host (Get-AegisString 'system.search.stopping') -ForegroundColor Gray
         $service = Get-Service -Name "WSearch" -ErrorAction Stop
         $originalStartType = [string]$service.StartType
         $originalWasRunning = ($service.Status -eq 'Running')
@@ -1494,7 +1493,7 @@ function Rebuild-SearchIndex {
         }
 
         # 2. Localizar la ruta real de la base de datos (No asumir ProgramData)
-        Write-Host "   - Localizando ubicacion del indice..." -ForegroundColor Gray
+        Write-Host (Get-AegisString 'system.search.locating') -ForegroundColor Gray
         $regPath = "HKLM:\SOFTWARE\Microsoft\Windows Search"
         $regValues = Get-ItemProperty -Path $regPath -ErrorAction Stop
         $dataDir = $regValues.DataDirectory
@@ -1509,15 +1508,15 @@ function Rebuild-SearchIndex {
         $dataDirFull = [System.IO.Path]::GetFullPath($dataDir).TrimEnd('\')
         $dataRoot = [System.IO.Path]::GetPathRoot($dataDirFull).TrimEnd('\')
         if ([string]::IsNullOrWhiteSpace($dataDirFull) -or $dataDirFull.Equals($dataRoot, [StringComparison]::OrdinalIgnoreCase)) {
-            throw "La ruta DataDirectory no es segura: '$dataDirFull'."
+            throw (Get-AegisString 'system.search.err_unsafe_datadir' $dataDirFull)
         }
 
         $searchDbPath = [System.IO.Path]::GetFullPath((Join-Path $dataDirFull "Applications\Windows")).TrimEnd('\')
         if (-not $searchDbPath.StartsWith($dataDirFull + '\', [StringComparison]::OrdinalIgnoreCase) -or
             -not $searchDbPath.EndsWith('\Applications\Windows', [StringComparison]::OrdinalIgnoreCase)) {
-            throw "La ruta calculada de la base de busqueda no supero la validacion: '$searchDbPath'."
+            throw (Get-AegisString 'system.search.err_invalid_dbpath' $searchDbPath)
         }
-        if (-not $PSCmdlet.ShouldProcess($searchDbPath, "Eliminar exclusivamente la base del indice y regenerarla")) { return }
+        if (-not $PSCmdlet.ShouldProcess($searchDbPath, (Get-AegisString 'system.search.should_action2'))) { return }
         $indexBackupRoot = Join-Path (Split-Path -Parent $PSScriptRoot) 'Backup\SearchIndex'
         if (-not (Test-Path -LiteralPath $indexBackupRoot)) { New-Item -Path $indexBackupRoot -ItemType Directory -Force -ErrorAction Stop | Out-Null }
         $indexBackupPath = Join-Path $indexBackupRoot ("Windows_" + (Get-Date -Format 'yyyy-MM-dd_HH-mm-ss'))
@@ -1533,7 +1532,7 @@ function Rebuild-SearchIndex {
             } else {
                 Copy-Item -LiteralPath $Src -Destination $Dst -Recurse -Force -ErrorAction Stop
                 if (-not (Test-Path -LiteralPath $Dst -PathType Container)) {
-                    throw "La copia entre volumenes no genero el respaldo esperado en '$Dst'."
+                    throw (Get-AegisString 'system.search.err_cross_vol_copy' $Dst)
                 }
                 Remove-Item -LiteralPath $Src -Recurse -Force -ErrorAction Stop
             }
@@ -1541,17 +1540,17 @@ function Rebuild-SearchIndex {
 
         # 3. Mover la base anterior a un respaldo recuperable (con soporte entre volumenes).
         if (Test-Path -LiteralPath $searchDbPath -PathType Container) {
-            Write-Host "   - Respaldando base de datos anterior en: $indexBackupPath" -ForegroundColor Yellow
+            Write-Host (Get-AegisString 'system.search.backing_up' $indexBackupPath) -ForegroundColor Yellow
             try {
                 & $MoveDirSafe -Src $searchDbPath -Dst $indexBackupPath
             } catch {
-                Write-Host "     (Archivo bloqueado, reintentando en 2s...)" -ForegroundColor DarkGray
+                Write-Host (Get-AegisString 'system.search.retrying') -ForegroundColor DarkGray
                 Start-Sleep -Seconds 2
                 & $MoveDirSafe -Src $searchDbPath -Dst $indexBackupPath
             }
             Write-Log -LogLevel ACTION -Message "MANTENIMIENTO: Base de busqueda respaldada antes de reconstruir."
         } else {
-            Write-Host "   - No se encontro base de datos previa (o ya estaba limpia)." -ForegroundColor Gray
+            Write-Host (Get-AegisString 'system.search.no_prev_db') -ForegroundColor Gray
         }
 
         # 4. Truco Pro: Resetear bandera de configuracion
@@ -1559,10 +1558,10 @@ function Rebuild-SearchIndex {
         Set-ItemProperty -Path $regPath -Name "SetupCompletedSuccessfully" -Value 0 -Type DWord -Force -ErrorAction Stop
 
         # 5. Reiniciar el servicio (CON VALIDACION DE ESTADO)
-        Write-Host "   - Reiniciando servicio Windows Search..." -ForegroundColor Gray
+        Write-Host (Get-AegisString 'system.search.restarting') -ForegroundColor Gray
         
         if ($originalStartType -eq 'Disabled') {
-            Write-Warning "El servicio WSearch estaba deshabilitado. Se cambiara a Manual para permitir la reconstruccion del indice."
+            Write-Warning (Get-AegisString 'system.search.warn_reenable')
             Set-Service -Name "WSearch" -StartupType Manual -ErrorAction Stop
             Write-Log -LogLevel WARN -Message "MANTENIMIENTO: Se reactivo WSearch (estaba Disabled -> Manual) para reconstruccion."
         }
@@ -1571,12 +1570,12 @@ function Rebuild-SearchIndex {
         $completed = $true
         Complete-AegisOperationJournal -Journal $journal -Status Completed -Results @("Backup anterior: $indexBackupPath") | Out-Null
 
-        Write-Host "`n[OK] Indice restablecido correctamente." -ForegroundColor Green
-        Write-Host "      Windows comenzara a re-indexar en segundo plano inmediatamente." -ForegroundColor Cyan
+        Write-Host (Get-AegisString 'system.search.ok_rebuilt') -ForegroundColor Green
+        Write-Host (Get-AegisString 'system.search.ok_hint') -ForegroundColor Cyan
 
     } catch {
         if ($journal) { Complete-AegisOperationJournal -Journal $journal -Status Failed -Results @($_.Exception.Message) | Out-Null }
-        Write-Error "Fallo critico al reconstruir el indice: $($_.Exception.Message)"
+        Write-Error (Get-AegisString 'system.search.err_critical' $_.Exception.Message)
         Write-Log -LogLevel ERROR -Message "MANTENIMIENTO: Fallo reconstruccion de indice. Error: $($_.Exception.Message)"
         
     } finally {
@@ -1623,12 +1622,12 @@ function Rebuild-SearchIndex {
                     Set-Service -Name "WSearch" -StartupType $restoreType -ErrorAction Stop
                     if ($originalWasRunning) { Start-Service -Name "WSearch" -ErrorAction Stop }
                 } catch {
-                    Write-Warning "No se pudo restaurar completamente el estado original de WSearch: $($_.Exception.Message)"
+                    Write-Warning (Get-AegisString 'system.search.warn_restore_svc' $_.Exception.Message)
                     Write-Log -LogLevel ERROR -Message "WSEARCH: Fallo restaurando estado original: $($_.Exception.Message)"
                 }
             }
         }
     }
     
-    Read-Host "`nPresiona Enter para continuar..."
+    Read-Host (Get-AegisString 'common.press_enter_continue')
 }

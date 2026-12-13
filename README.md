@@ -1,4 +1,6 @@
-# Aegis Phoenix Suite v4.9.7 by SOFTMAXTER
+# Aegis Phoenix Suite v4.9.8 by SOFTMAXTER
+
+<p align="center">🌐 <b>Español</b> | <a href="README.en.md">English</a></p>
 
 <p align="center">
   <img width="240" height="240" alt="Aegis Phoenix Logo" src="https://github.com/user-attachments/assets/0ccf3143-8d95-44b8-bfef-c16865d6c874" />
@@ -8,21 +10,17 @@
 
 Fue creado para administradores de TI, técnicos de soporte y entusiastas de Windows que necesitan aplicar una amplia gama de mejoras, reparaciones y personalizaciones de manera eficiente, controlada y reversible.
 
-## Novedades en la Versión v4.9.7 (Changelog)
+## Novedades en la Versión v4.9.8 (Changelog)
 
-* **Nuevo Motor de Menús de Consola (`Modulo-UI.ps1`)**: Navegación por teclado (`↑ ↓`, `Enter`, `Esc`), paneles con la descripción de cada opción y ajuste automático del texto al ancho de la consola.
-* **Menú Principal Reorganizado en 5 Secciones**: Diagnóstico e informes, Mantenimiento y limpieza, Aplicaciones y servicios, Configuración del equipo y Respaldos y recuperación.
-* **Gestión de Software con UniGetUI**: El módulo multi-motor (`Winget`/`Chocolatey`) fue reemplazado por UniGetUI; se puede abrir su página oficial de descarga o instalarlo automáticamente con `Winget`.
-* **Catálogo de Ajustes Ampliado (77 → 102 tweaks)**: Rutas largas, Almacenamiento Reservado, LLMNR, AutoRun en USB, protección PUA en Defender, `Click to Do`, funciones de IA en Paint/Bloc de Notas, Modo de Juego, historial del portapapeles y más opciones del Explorador y la barra de tareas.
-* **Ajustes Más Seguros y Reversibles**: 20 tweaks guardan el estado previo para poder restaurarlo (antes 6) y 17 se restringen por compilación de Windows (antes 2).
-* **Catálogo de Servicios Ampliado (45 → 71)**: Spooler, Bluetooth, tarjetas inteligentes, sensores, Escritorio remoto y servicios de diagnóstico, entre otros. `PrintSpooler` pasa a llamarse `Spooler`.
-* **Inventario Mejorado**: Detalle de GPU y memoria de video (VRAM), inventario de antivirus desde el Centro de seguridad, resumen imprimible para el cliente (HTML) con opción de ocultar usuarios, MAC y números de serie, y capturas *Antes/Después* del servicio para comparar cambios.
-* **Firewall por Aplicación Reforzado**: Crea una regla de salida y otra de entrada por cada `.exe` bloqueado, elimina también las reglas anteriores al desbloquear, escapa correctamente los argumentos al elevar y muestra los errores en una ventana.
-* **Enumeración Segura de Archivos**: Respaldos, Reubicación de carpetas y Limpieza omiten puntos de reparse y recopilan los errores de acceso; Robocopy maneja correctamente las rutas raíz.
-* **Núcleo más Robusto**: Sesión de log inicializada de forma centralizada, liberación segura del mutex de instancia única y funciones compartidas (selector de carpetas, instantáneas de servicios, reinicio del Explorador) movidas al script principal.
+* **Limpieza Profunda — Ventana de `cleanmgr` siempre accesible (`Modulo-Limpieza.ps1`)**: Nuevo ayudante nativo `AegisCleanMgrWindowHelper` (`HWND_TOPMOST`) que evita que el Liberador de espacio en disco (`cleanmgr.exe`) quede oculto detrás al perder el foco, lo restaura al reactivar la ventana principal e incorpora el botón **"Mostrar ventana de Windows"** cuando está en curso.
+* **Limpieza Profunda — Progreso en vivo, detección de `TiWorker` y cancelación segura**: Lectura en tiempo real del porcentaje de `DISM /StartComponentCleanup`, indicador de actividad de `TiWorker` sobre `WinSxS` con tiempo transcurrido, límite de espera ampliado (`7200 s`) y botón **"Cancelar limpieza"** con cierre controlado de procesos y registro `Cancelled` en la bitácora de operaciones.
+* **Internacionalización Completa (Español / Inglés)**: Nuevo motor `Script\I18n.ps1` con detección automática del idioma de Windows al iniciar, selector en vivo **Suite → Idioma / Language** con persistencia en `Config\settings.json`, validación bilingüe de respuestas (`S/N` y `Y/N`) y compatibilidad verificada tanto en Windows PowerShell 5.1 como en PowerShell 7.
+* **Cobertura Total en Scripts y Catálogos**: Los 23 archivos `.ps1` y 4 catálogos quedaron integrados con `Lang\es.json` y `Lang\en.json` (**2,224 claves por idioma** con paridad 1:1): 102 ajustes (`StableId` SHA-256 invariante entre idiomas), 71 servicios, 7 soluciones de eventos y 16 categorías resueltas dinámicamente, manteniendo intactos los logs forenses y esquemas JSON.
+* **Revisión Ortográfica/Gramatical y Documentación Bilingüe**: Corrección exhaustiva de acentuación, signos de apertura (`¿`, `¡`), concordancia y estilo en `es.json` y `en.json`, junto con `README.md`, `README.en.md`, `Lang\README_TRADUCCION.md` y `Lang\README_TRADUCCION.en.md`.
 
-## Caracteristicas Principales
+## Características Principales
 
+* **Internacionalización (Español / Inglés)**: Detección automática del idioma de Windows al iniciar, cambio de idioma en caliente desde **Suite → Idioma / Language** con persistencia en `Config/settings.json` y soporte para paquetes de idioma comunitarios en `Lang/` ([guía de traducción](Lang/README_TRADUCCION.md)).
 * **Experiencia Visual Renovada**: Navegación por menús de consola principales que lanzan herramientas gráficas (Windows Forms) para una gestión detallada.
 * **Módulo de Auto-Actualización Robusto**: Comprueba si hay una nueva versión en GitHub al iniciar, la descarga y la instala de forma segura preservando la integridad del sistema.
 * **Autoelevación de Privilegios**: El script verifica si se está ejecutando como Administrador y, de no ser así, solicita los permisos necesarios.
@@ -40,7 +38,7 @@ Fue creado para administradores de TI, técnicos de soporte y entusiastas de Win
 
 * Sistema Operativo Windows 10 o Windows 11.
 * Privilegios de Administrador para ejecutar el script.
-* Conexión a Internet para la auto-actualización, gestión de software y descarga de herramientas auxiliares (como `EmptyStandbyList.exe`).
+* Conexión a Internet para la auto-actualización y la descarga o gestión de software con `Winget` / UniGetUI.
 
 ---
 
@@ -54,9 +52,16 @@ Fue creado para administradores de TI, técnicos de soporte y entusiastas de Win
     ├── AegisPhoenixSuite.exe
     ├── LICENSE
     ├── README.md
+    ├── README.en.md
     ├── version.txt
+    ├── Lang/
+    │   ├── es.json
+    │   ├── en.json
+    │   ├── README_TRADUCCION.md
+    │   └── README_TRADUCCION.en.md
     └── Script/
         ├── AegisPhoenixSuite.ps1
+        ├── I18n.ps1
         ├── Invoke-AegisFirewallAction.ps1
         ├── Modulo-Ajustes.ps1
         ├── Modulo-Aplicaciones.ps1
@@ -89,7 +94,7 @@ Fue creado para administradores de TI, técnicos de soporte y entusiastas de Win
 
 ### Menú Principal
 
-Al iniciar, se muestra el menú de inicio con navegación por teclado (`↑ ↓` para mover, `Enter` para abrir y `Esc` para salir/volver). Las herramientas se agrupan en cinco secciones, seguidas de las opciones de la suite (Registro de actividad, Acerca de y Salir).
+Al iniciar, se muestra el menú de inicio con navegación por teclado (`↑ ↓` para mover, `Enter` para abrir y `Esc` para salir/volver). Las herramientas se agrupan en cinco secciones, seguidas de las opciones de la suite (Registro de actividad, Idioma / Language, Acerca de y Salir).
 
 ### 1. Diagnóstico e Informes
 
@@ -106,7 +111,7 @@ Al iniciar, se muestra el menú de inicio con navegación por teclado (`↑ ↓`
 * **Liberar espacio en disco (GUI)**: Interfaz gráfica que permite "Escanear" el espacio ocupado por temporales, cachés y `Windows.old`. Incluye ejecución robusta de `CleanMgr` y limpieza de cachés de iconos/miniaturas.
 * **Limpiar cachés de Windows**: Limpieza selectiva de DNS, ARP, iconos, Tienda de Windows, fuentes y SSL.
 * **Limpiar cachés de navegadores**: Detecta y limpia cachés de Chrome, Edge, Brave, Opera y Firefox, gestionando el cierre de procesos.
-* **Purgar RAM en espera (experimental)**: Usa `EmptyStandbyList.exe` para liberar memoria en espera (Standby List).
+* **Purgar RAM en espera (experimental)**: Invoca la API nativa del kernel de Windows (`NtSetSystemInformation` / `MemoryPurgeStandbyList`) para liberar páginas de memoria en espera (Standby List).
 
 ### 3. Aplicaciones y Servicios
 

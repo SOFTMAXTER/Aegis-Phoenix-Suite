@@ -49,6 +49,72 @@ function Get-AegisTweakStableId {
     } finally { $sha.Dispose() }
 }
 
+function Get-AegisTweakText {
+    param(
+        [Parameter(Mandatory=$true)][string]$Key,
+        [Parameter(Mandatory=$true)][string]$Fallback,
+        [object[]]$FormatArgs = @()
+    )
+
+    if (Get-Command -Name Get-AegisString -ErrorAction SilentlyContinue) {
+        $resolved = if ($FormatArgs -and $FormatArgs.Count -gt 0) {
+            Get-AegisString $Key @FormatArgs
+        } else {
+            Get-AegisString $Key
+        }
+        if (-not [string]::IsNullOrWhiteSpace($resolved) -and $resolved -ne $Key) {
+            return $resolved
+        }
+    }
+    if ($FormatArgs -and $FormatArgs.Count -gt 0) {
+        try { return [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, $Fallback, [object[]]$FormatArgs) } catch {}
+    }
+    return $Fallback
+}
+
+function Get-AegisTweakCategoryKey {
+    param([Parameter(Mandatory=$true)][string]$Category)
+
+    switch ($Category) {
+        'Comportamiento del Sistema y UI' { return 'catalog.tweak_categories.comportamiento_sistema_ui' }
+        'Extras'                          { return 'catalog.tweak_categories.extras' }
+        'Privacidad y Telemetria'         { return 'catalog.tweak_categories.privacidad_telemetria' }
+        'Rendimiento de Red'              { return 'catalog.tweak_categories.rendimiento_red' }
+        'Rendimiento del Sistema'         { return 'catalog.tweak_categories.rendimiento_sistema' }
+        'Rendimiento UI'                  { return 'catalog.tweak_categories.rendimiento_ui' }
+        'Seguridad'                       { return 'catalog.tweak_categories.seguridad' }
+        'Windows 11 UI'                   { return 'catalog.tweak_categories.windows11_ui' }
+        default                           { return $null }
+    }
+}
+
+function Get-AegisTweakDisplayName {
+    [CmdletBinding()]
+    param([Parameter(Mandatory=$true)][PSCustomObject]$Tweak)
+
+    $stableId = Get-AegisTweakStableId -Tweak $Tweak
+    return (Get-AegisTweakText -Key "catalog.tweaks.$stableId.n" -Fallback ([string]$Tweak.Name))
+}
+
+function Get-AegisTweakDisplayDescription {
+    [CmdletBinding()]
+    param([Parameter(Mandatory=$true)][PSCustomObject]$Tweak)
+
+    $stableId = Get-AegisTweakStableId -Tweak $Tweak
+    return (Get-AegisTweakText -Key "catalog.tweaks.$stableId.d" -Fallback ([string]$Tweak.Description))
+}
+
+function Get-AegisTweakDisplayCategory {
+    [CmdletBinding()]
+    param([Parameter(Mandatory=$true)][string]$Category)
+
+    $key = Get-AegisTweakCategoryKey -Category $Category
+    if ($key) {
+        return (Get-AegisTweakText -Key $key -Fallback $Category)
+    }
+    return $Category
+}
+
 function Get-AegisRegistryValuesSnapshot {
     [CmdletBinding()]
     param([Parameter(Mandatory=$true)][object[]]$Values)
@@ -193,7 +259,7 @@ function Restore-AegisRegistryBaseline {
     param([Parameter(Mandatory=$true)]$Baseline)
 
     $snapshot = $Baseline.Data.Registry
-    if (-not $snapshot) { throw 'El respaldo no contiene estado de registro.' }
+    if (-not $snapshot) { throw (Get-AegisTweakText -Key 'tweaks.err_backup_no_registry' -Fallback 'El respaldo no contiene estado de registro.') }
     if ([bool]$snapshot.ValueExisted) {
         if (-not (Test-Path -LiteralPath ([string]$snapshot.Path))) {
             New-Item -Path ([string]$snapshot.Path) -Force -ErrorAction Stop | Out-Null
@@ -241,7 +307,7 @@ function Get-AegisReservedStorageState {
 
         if ($getCommand) {
             $result = & $getCommand -ErrorAction Stop
-            if ($null -eq $result) { throw 'El cmdlet DISM no devolvio ningun resultado.' }
+            if ($null -eq $result) { throw (Get-AegisTweakText -Key 'tweaks.err_dism_no_result' -Fallback 'El cmdlet DISM no devolvio ningun resultado.') }
 
             # El objeto de DISM expone ReservedStorageState en versiones actuales;
             # algunas implementaciones/versiones pueden exponer State.
@@ -261,7 +327,7 @@ function Get-AegisReservedStorageState {
             if ($stateValue -match '^(?i:Enabled|Disabled)$') {
                 return (Get-Culture).TextInfo.ToTitleCase($stateValue.ToLowerInvariant())
             }
-            throw "El cmdlet DISM devolvio un estado no reconocido: '$stateValue'."
+            throw (Get-AegisTweakText -Key 'tweaks.err_dism_unknown_state' -Fallback "El cmdlet DISM devolvio un estado no reconocido: '{0}'." -FormatArgs @($stateValue))
         }
     } catch {
         $cmdletError = $_.Exception.Message
@@ -278,7 +344,7 @@ function Get-AegisReservedStorageState {
             $dismExitCode = $LASTEXITCODE
             $dismText = ($dismOutput | Out-String)
             if ($dismExitCode -ne 0) {
-                throw "DISM termino con codigo $dismExitCode. $dismText"
+                throw (Get-AegisTweakText -Key 'tweaks.err_dism_exit_code' -Fallback 'DISM termino con codigo {0}. {1}' -FormatArgs @($dismExitCode, $dismText))
             }
 
             $stateMatch = [regex]::Match(
@@ -290,18 +356,18 @@ function Get-AegisReservedStorageState {
                 if ($stateWord -in @('enabled', 'habilitado', 'activado')) { return 'Enabled' }
                 return 'Disabled'
             }
-            throw "DISM no devolvio una linea reconocible con el estado de almacenamiento reservado. Salida: $dismText"
+            throw (Get-AegisTweakText -Key 'tweaks.err_dism_unrecognized_output' -Fallback 'DISM no devolvio una linea reconocible con el estado de almacenamiento reservado. Salida: {0}' -FormatArgs @($dismText))
         } catch {
             $dismError = $_.Exception.Message
         }
     } else {
-        $dismError = "No se encontro DISM.exe en '$dismPath'."
+        $dismError = Get-AegisTweakText -Key 'tweaks.err_dism_not_found' -Fallback "No se encontro DISM.exe en '{0}'." -FormatArgs @($dismPath)
     }
 
     $details = @()
-    if ($cmdletError) { $details += "Cmdlet DISM: $cmdletError" }
-    if ($dismError) { $details += "DISM.exe: $dismError" }
-    throw ('No se pudo consultar de forma fiable el estado del Almacenamiento Reservado. ' + ($details -join ' | '))
+    if ($cmdletError) { $details += (Get-AegisTweakText -Key 'tweaks.err_dism_cmdlet_detail' -Fallback 'Cmdlet DISM: {0}' -FormatArgs @($cmdletError)) }
+    if ($dismError) { $details += (Get-AegisTweakText -Key 'tweaks.err_dism_exe_detail' -Fallback 'DISM.exe: {0}' -FormatArgs @($dismError)) }
+    throw ((Get-AegisTweakText -Key 'tweaks.err_reserved_storage_query' -Fallback 'No se pudo consultar de forma fiable el estado del Almacenamiento Reservado. ') + ($details -join ' | '))
 }
 
 function Set-AegisReservedStorageState {
@@ -327,7 +393,7 @@ function Set-AegisReservedStorageState {
 
     $dismPath = Join-Path $env:SystemRoot 'System32\dism.exe'
     if (-not (Test-Path -LiteralPath $dismPath -PathType Leaf)) {
-        throw "No se encontro Set-WindowsReservedStorageState ni DISM.exe en '$dismPath'."
+        throw (Get-AegisTweakText -Key 'tweaks.err_set_reserved_missing' -Fallback "No se encontro Set-WindowsReservedStorageState ni DISM.exe en '{0}'." -FormatArgs @($dismPath))
     }
     Invoke-AegisNativeProcess -FilePath $dismPath -ArgumentList @('/Online', '/Set-ReservedStorageState', "/State:$State") -TimeoutSeconds 180 -ValidExitCodes @(0) | Out-Null
 }
@@ -362,7 +428,8 @@ function Get-TweakState {
         elseif ($Tweak.Method -eq 'Command') {
             # Si un ajuste de comando no tiene un CheckCommand, no podemos saber su estado.
             if (-not $Tweak.CheckCommand) {
-                Write-Warning "El ajuste '$($Tweak.Name)' es de tipo Comando pero no tiene un 'CheckCommand'."
+                $displayName = Get-AegisTweakDisplayName -Tweak $Tweak
+                Write-Warning (Get-AegisTweakText -Key 'tweaks.warn_missing_checkcommand' -Fallback "El ajuste '{0}' es de tipo Comando pero no tiene un 'CheckCommand'." -FormatArgs @($displayName))
                 return 'Unknown'
             }
 
@@ -383,7 +450,8 @@ function Get-TweakState {
         }
     } catch {
         # Captura cualquier error inesperado durante la verificacion.
-        Write-Warning "Error al verificar el estado de '$($Tweak.Name)': $_"
+        $displayName = Get-AegisTweakDisplayName -Tweak $Tweak
+        Write-Warning (Get-AegisTweakText -Key 'tweaks.warn_check_error' -Fallback "Error al verificar el estado de '{0}': {1}" -FormatArgs @($displayName, $_))
         return 'Unknown'
     }
 
@@ -402,16 +470,22 @@ function Set-TweakState {
         [string]$Action
     )
 
-    Write-Host " -> Aplicando '$Action' al ajuste '$($Tweak.Name)'..." -ForegroundColor Yellow
+    $displayName = Get-AegisTweakDisplayName -Tweak $Tweak
+    $actionVerb = if ($Action -eq 'Enable') {
+        Get-AegisTweakText -Key 'tweaks.action_enable_verb' -Fallback 'activar'
+    } else {
+        Get-AegisTweakText -Key 'tweaks.action_disable_verb' -Fallback 'restaurar'
+    }
+    Write-Host (Get-AegisTweakText -Key 'tweaks.console_applying' -Fallback " -> Aplicando '{0}' al ajuste '{1}'..." -FormatArgs @($actionVerb, $displayName)) -ForegroundColor Yellow
     Write-Log -LogLevel INFO -Message "Intentando aplicar '$Action' al ajuste '$($Tweak.Name)' en la categoria '$($Tweak.Category)'."
     $baseline = $null
     try {
         if ($Action -eq 'Enable') {
             $currentState = Get-TweakState -Tweak $Tweak
-            if ($currentState -eq 'NotApplicable') { throw 'El ajuste no es aplicable en este equipo.' }
-            if ($currentState -eq 'Unknown') { throw 'No se pudo determinar el estado inicial; no se aplicaran cambios a ciegas.' }
+            if ($currentState -eq 'NotApplicable') { throw (Get-AegisTweakText -Key 'tweaks.err_not_applicable' -Fallback 'El ajuste no es aplicable en este equipo.') }
+            if ($currentState -eq 'Unknown') { throw (Get-AegisTweakText -Key 'tweaks.err_unknown_initial_state' -Fallback 'No se pudo determinar el estado inicial; no se aplicaran cambios a ciegas.') }
             if ($currentState -eq 'Enabled') {
-                Write-Host '    [INFO] El ajuste ya estaba activado.' -ForegroundColor Gray
+                Write-Host (Get-AegisTweakText -Key 'tweaks.console_already_enabled' -Fallback '    [INFO] El ajuste ya estaba activado.') -ForegroundColor Gray
                 return $true
             }
             $baseline = New-AegisTweakBaseline -Tweak $Tweak
@@ -422,12 +496,12 @@ function Set-TweakState {
                 Set-ItemProperty -LiteralPath $Tweak.RegistryPath -Name $Tweak.RegistryKey -Value $writeValue -Type $registryType -Force -ErrorAction Stop
             }
             elseif ($Tweak.Method -eq 'Command') {
-                if ($Tweak.EnableCommand -isnot [scriptblock]) { throw "No hay EnableCommand valido." }
+                if ($Tweak.EnableCommand -isnot [scriptblock]) { throw (Get-AegisTweakText -Key 'tweaks.err_no_enable_cmd' -Fallback 'No hay EnableCommand valido.') }
                 $global:LASTEXITCODE = 0
                 & $Tweak.EnableCommand
-                if ($LASTEXITCODE -ne 0) { throw "El comando nativo termino con codigo $LASTEXITCODE." }
+                if ($LASTEXITCODE -ne 0) { throw (Get-AegisTweakText -Key 'tweaks.err_native_exit_code' -Fallback 'El comando nativo termino con codigo {0}.' -FormatArgs @($LASTEXITCODE)) }
             } else {
-                throw "Metodo de ajuste no compatible: '$($Tweak.Method)'."
+                throw (Get-AegisTweakText -Key 'tweaks.err_unsupported_method' -Fallback "Metodo de ajuste no compatible: '{0}'." -FormatArgs @($Tweak.Method))
             }
         }
         else { # $Action -eq 'Disable'
@@ -435,19 +509,19 @@ function Set-TweakState {
             if ($Tweak.Method -eq 'Registry') {
                 if ($baseline -and $baseline.Data.Registry) {
                     Restore-AegisRegistryBaseline -Baseline $baseline
-                    Write-Host "    - Restaurado al valor real respaldado." -ForegroundColor Gray
+                    Write-Host (Get-AegisTweakText -Key 'tweaks.console_restored_backup' -Fallback '    - Restaurado al valor real respaldado.') -ForegroundColor Gray
                 }
                 elseif (Test-Path -LiteralPath $Tweak.RegistryPath) {
-                    Write-Warning "No existe respaldo previo; se usara el valor de compatibilidad del catalogo."
+                    Write-Warning (Get-AegisTweakText -Key 'tweaks.warn_no_backup_fallback' -Fallback 'No existe respaldo previo; se usara el valor de compatibilidad del catalogo.')
                     if ($null -ne $Tweak.PSObject.Properties['DefaultValue']) {
                         $registryType = if ($Tweak.PSObject.Properties['RegistryType']) { [string]$Tweak.RegistryType } else { 'DWord' }
                         $defaultVal = if ($registryType -eq 'DWord') { ConvertTo-AegisRegistryDWord $Tweak.DefaultValue } else { $Tweak.DefaultValue }
                         Set-ItemProperty -LiteralPath $Tweak.RegistryPath -Name $Tweak.RegistryKey -Value $defaultVal -Type $registryType -Force -ErrorAction Stop
-                        Write-Host "    - Restaurado al valor por defecto." -ForegroundColor Gray
+                        Write-Host (Get-AegisTweakText -Key 'tweaks.console_restored_default' -Fallback '    - Restaurado al valor por defecto.') -ForegroundColor Gray
                     }
                     else {
                         Remove-ItemProperty -LiteralPath $Tweak.RegistryPath -Name $Tweak.RegistryKey -Force -ErrorAction SilentlyContinue
-                        Write-Host "    - Propiedad de registro eliminada para restaurar el comportamiento por defecto." -ForegroundColor Gray
+                        Write-Host (Get-AegisTweakText -Key 'tweaks.console_removed_reg_prop' -Fallback '    - Propiedad de registro eliminada para restaurar el comportamiento por defecto.') -ForegroundColor Gray
                     }
                 }
             }
@@ -458,25 +532,25 @@ function Set-TweakState {
                     $restoreCommand = $Tweak.RestoreCommand
                     & $restoreCommand $baseline.Data.CommandData
                 } else {
-                    if ($Tweak.DisableCommand -isnot [scriptblock]) { throw "No hay DisableCommand valido." }
+                    if ($Tweak.DisableCommand -isnot [scriptblock]) { throw (Get-AegisTweakText -Key 'tweaks.err_no_disable_cmd' -Fallback 'No hay DisableCommand valido.') }
                     & $Tweak.DisableCommand
                 }
-                if ($LASTEXITCODE -ne 0) { throw "El comando nativo termino con codigo $LASTEXITCODE." }
+                if ($LASTEXITCODE -ne 0) { throw (Get-AegisTweakText -Key 'tweaks.err_native_exit_code' -Fallback 'El comando nativo termino con codigo {0}.' -FormatArgs @($LASTEXITCODE)) }
             } else {
-                throw "Metodo de ajuste no compatible: '$($Tweak.Method)'."
+                throw (Get-AegisTweakText -Key 'tweaks.err_unsupported_method' -Fallback "Metodo de ajuste no compatible: '{0}'." -FormatArgs @($Tweak.Method))
             }
         }
 
         $verifiedState = Get-TweakState -Tweak $Tweak
         if ($Action -eq 'Enable' -and $verifiedState -ne 'Enabled') {
-            throw "La verificacion posterior devolvio '$verifiedState'."
+            throw (Get-AegisTweakText -Key 'tweaks.err_post_check_state' -Fallback "La verificacion posterior devolvio '{0}'." -FormatArgs @($verifiedState))
         }
         $baselineExpectedEnabled = $baseline -and [string]$baseline.Data.State -eq 'Enabled'
         if ($Action -eq 'Disable' -and $Tweak.Method -eq 'Command' -and $verifiedState -eq 'Enabled' -and -not $baselineExpectedEnabled) {
-            throw 'La verificacion posterior indica que el ajuste continua activado.'
+            throw (Get-AegisTweakText -Key 'tweaks.err_still_enabled' -Fallback 'La verificacion posterior indica que el ajuste continua activado.')
         }
         if ($Action -eq 'Disable' -and $baseline) { Complete-AegisTweakBaseline -Baseline $baseline -Status 'Restored' }
-        Write-Host "    [OK] Accion completada." -ForegroundColor Green
+        Write-Host (Get-AegisTweakText -Key 'tweaks.console_action_ok' -Fallback '    [OK] Accion completada.') -ForegroundColor Green
         Write-Log -LogLevel ACTION -Message "El ajuste '$($Tweak.Name)' se establecio a '$Action' exitosamente."
         return $true
     } catch {
@@ -484,7 +558,7 @@ function Set-TweakState {
             if ($Action -eq 'Enable' -and $baseline -and (Test-Path -LiteralPath $baseline.Path)) {
                 Remove-Item -LiteralPath $baseline.Path -Force -ErrorAction SilentlyContinue
             }
-            Write-Host "    [OMITIDO] Ajuste cancelado por el usuario o por proteccion de hardware." -ForegroundColor Yellow
+            Write-Host (Get-AegisTweakText -Key 'tweaks.console_skipped_cancelled' -Fallback '    [OMITIDO] Ajuste cancelado por el usuario o por proteccion de hardware.') -ForegroundColor Yellow
             Write-Log -LogLevel INFO -Message "AJUSTES: '$($Tweak.Name)' cancelado sin aplicar cambios."
             return 'Cancelled'
         }
@@ -497,7 +571,7 @@ function Set-TweakState {
         if ($Action -eq 'Disable' -and $baseline) {
             try { Complete-AegisTweakBaseline -Baseline $baseline -Status 'Failed' } catch {}
         }
-        Write-Error "No se pudo modificar el ajuste '$($Tweak.Name)'. Error: $($_.Exception.Message)"
+        Write-Error (Get-AegisTweakText -Key 'tweaks.err_modify_failed' -Fallback "No se pudo modificar el ajuste '{0}'. Error: {1}" -FormatArgs @($displayName, $_.Exception.Message))
         Write-Log -LogLevel ERROR -Message "Fallo al modificar '$($Tweak.Name)'. Motivo: $($_.Exception.Message)"
         return $false
     }
@@ -507,7 +581,12 @@ function Show-TweakManagerMenu {
     # Validar Catalogo
     if ($null -eq $script:SystemTweaks) {
         try { . "$PSScriptRoot\Catalogos\Ajustes.ps1" } catch { 
-            [System.Windows.Forms.MessageBox]::Show("Error cargando catalogo.", "Error", 0, 16); return 
+            [System.Windows.Forms.MessageBox]::Show(
+                (Get-AegisTweakText -Key 'tweaks.err_load_catalog' -Fallback 'Error cargando catalogo.'),
+                (Get-AegisTweakText -Key 'common.error' -Fallback 'Error'),
+                0, 16
+            ) | Out-Null
+            return
         }
     }
 
@@ -516,7 +595,7 @@ function Show-TweakManagerMenu {
 
     # --- 1. FORMULARIO ---
     $form = New-Object System.Windows.Forms.Form
-    $form.Text = "Aegis Phoenix - Gestor de Ajustes"
+    $form.Text = Get-AegisTweakText -Key 'tweaks.window_title' -Fallback 'Aegis Phoenix - Gestor de Ajustes'
     $form.Size = New-Object System.Drawing.Size(980, 720)
     $form.StartPosition = "CenterScreen"
     $form.FormBorderStyle = "FixedDialog"
@@ -526,7 +605,7 @@ function Show-TweakManagerMenu {
 
     # --- 2. PANEL DE FILTROS ---
     $lblCat = New-Object System.Windows.Forms.Label
-    $lblCat.Text = "Categoria:"
+    $lblCat.Text = Get-AegisTweakText -Key 'tweaks.lbl_category' -Fallback 'Categoria:'
     $lblCat.Location = New-Object System.Drawing.Point(20, 23)
     $lblCat.AutoSize = $true
     $lblCat.Font = New-Object System.Drawing.Font("Segoe UI", 10, [System.Drawing.FontStyle]::Bold)
@@ -539,20 +618,29 @@ function Show-TweakManagerMenu {
     $cmbCategory.BackColor = [System.Drawing.Color]::FromArgb(45, 45, 48)
     $cmbCategory.ForeColor = [System.Drawing.Color]::White
     $cmbCategory.FlatStyle = "Flat"
-    $cmbCategory.Items.Add("--- TODAS LAS CATEGORIAS ---") | Out-Null
+    $categoryByIndex = [System.Collections.Generic.List[string]]::new()
+    $cmbCategory.Items.Add((Get-AegisTweakText -Key 'tweaks.cat_all' -Fallback '--- TODAS LAS CATEGORIAS ---')) | Out-Null
+    [void]$categoryByIndex.Add('__ALL__')
     
     # Las entradas ocultas se conservan para compatibilidad, pero no se ofrecen
     # porque no tienen un beneficio universal o una restauracion segura.
     $visibleTweaks = @($script:SystemTweaks | Where-Object { -not ($_.PSObject.Properties['Hidden'] -and $_.Hidden) })
-    $visibleTweaks | Select-Object -ExpandProperty Category -Unique | Sort-Object | ForEach-Object {
-        $cmbCategory.Items.Add($_) | Out-Null 
+    $categoryEntries = @($visibleTweaks | Select-Object -ExpandProperty Category -Unique | ForEach-Object {
+        [PSCustomObject]@{
+            Canonical = [string]$_
+            Display   = Get-AegisTweakDisplayCategory -Category ([string]$_)
+        }
+    } | Sort-Object Display)
+    foreach ($entry in $categoryEntries) {
+        $cmbCategory.Items.Add($entry.Display) | Out-Null
+        [void]$categoryByIndex.Add($entry.Canonical)
     }
     $cmbCategory.SelectedIndex = 0
     $form.Controls.Add($cmbCategory)
 
     # -- OPTIMIZACIoN: CAJA DE BuSQUEDA --
     $lblSearch = New-Object System.Windows.Forms.Label
-    $lblSearch.Text = "Buscar:"
+    $lblSearch.Text = Get-AegisTweakText -Key 'tweaks.lbl_search' -Fallback 'Buscar:'
     $lblSearch.Location = New-Object System.Drawing.Point(370, 23)
     $lblSearch.AutoSize = $true
     $lblSearch.Font = New-Object System.Drawing.Font("Segoe UI", 10, [System.Drawing.FontStyle]::Bold)
@@ -567,7 +655,7 @@ function Show-TweakManagerMenu {
     $form.Controls.Add($txtSearch)
 
     $btnRefresh = New-Object System.Windows.Forms.Button
-    $btnRefresh.Text = "Refrescar"
+    $btnRefresh.Text = Get-AegisTweakText -Key 'tweaks.btn_refresh' -Fallback 'Refrescar'
     $btnRefresh.Location = New-Object System.Drawing.Point(700, 18)
     $btnRefresh.Size = New-Object System.Drawing.Size(100, 26)
     $btnRefresh.BackColor = [System.Drawing.Color]::FromArgb(60, 60, 60)
@@ -605,34 +693,34 @@ function Show-TweakManagerMenu {
 
     # Columnas
     $colCheck = New-Object System.Windows.Forms.DataGridViewCheckBoxColumn
-    $colCheck.HeaderText = "X"
+    $colCheck.HeaderText = Get-AegisTweakText -Key 'tweaks.col_check' -Fallback 'X'
     $colCheck.Width = 30
     $colCheck.Name = "Check"
     $grid.Columns.Add($colCheck) | Out-Null
 
     $colName = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
-    $colName.HeaderText = "Ajuste"
+    $colName.HeaderText = Get-AegisTweakText -Key 'tweaks.col_name' -Fallback 'Ajuste'
     $colName.Name = "Name"
     $colName.ReadOnly = $true
     $colName.Width = 350
     $grid.Columns.Add($colName) | Out-Null
 
     $colStatus = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
-    $colStatus.HeaderText = "Estado"
+    $colStatus.HeaderText = Get-AegisTweakText -Key 'tweaks.col_status' -Fallback 'Estado'
     $colStatus.Name = "Status"
     $colStatus.ReadOnly = $true
     $colStatus.Width = 100
     $grid.Columns.Add($colStatus) | Out-Null
 
     $colReboot = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
-    $colReboot.HeaderText = "Requiere"
+    $colReboot.HeaderText = Get-AegisTweakText -Key 'tweaks.col_reboot' -Fallback 'Requiere'
     $colReboot.Name = "Reboot"
     $colReboot.ReadOnly = $true
     $colReboot.Width = 120
     $grid.Columns.Add($colReboot) | Out-Null
 
     $colCat = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
-    $colCat.HeaderText = "Categoria"
+    $colCat.HeaderText = Get-AegisTweakText -Key 'tweaks.col_category' -Fallback 'Categoria'
     $colCat.Name = "Category"
     $colCat.ReadOnly = $true
     $colCat.Width = 150
@@ -642,14 +730,14 @@ function Show-TweakManagerMenu {
 
     # --- 4. PANEL DESCRIPCION ---
     $grpDesc = New-Object System.Windows.Forms.GroupBox
-    $grpDesc.Text = "Detalles"
+    $grpDesc.Text = Get-AegisTweakText -Key 'tweaks.grp_details' -Fallback 'Detalles'
     $grpDesc.ForeColor = [System.Drawing.Color]::LightGray
     $grpDesc.Location = New-Object System.Drawing.Point(20, 490)
     $grpDesc.Size = New-Object System.Drawing.Size(920, 80)
     $form.Controls.Add($grpDesc)
 
     $lblDesc = New-Object System.Windows.Forms.Label
-    $lblDesc.Text = "Selecciona un ajuste..."
+    $lblDesc.Text = Get-AegisTweakText -Key 'tweaks.lbl_select_tweak' -Fallback 'Selecciona un ajuste...'
     $lblDesc.Location = New-Object System.Drawing.Point(10, 20)
     $lblDesc.Size = New-Object System.Drawing.Size(900, 50)
     $lblDesc.ForeColor = [System.Drawing.Color]::White
@@ -664,7 +752,7 @@ function Show-TweakManagerMenu {
     $form.Controls.Add($progressBar)
 
     $btnEnable = New-Object System.Windows.Forms.Button
-    $btnEnable.Text = "ACTIVAR / OPTIMIZAR"
+    $btnEnable.Text = Get-AegisTweakText -Key 'tweaks.btn_enable' -Fallback 'ACTIVAR / OPTIMIZAR'
     $btnEnable.Location = New-Object System.Drawing.Point(680, 594)
     $btnEnable.Size = New-Object System.Drawing.Size(260, 40)
     $btnEnable.BackColor = [System.Drawing.Color]::SeaGreen
@@ -674,7 +762,7 @@ function Show-TweakManagerMenu {
     $form.Controls.Add($btnEnable)
 
     $btnRestore = New-Object System.Windows.Forms.Button
-    $btnRestore.Text = "RESTAURAR RESPALDO"
+    $btnRestore.Text = Get-AegisTweakText -Key 'tweaks.btn_restore' -Fallback 'RESTAURAR RESPALDO'
     $btnRestore.Location = New-Object System.Drawing.Point(400, 594)
     $btnRestore.Size = New-Object System.Drawing.Size(260, 40)
     $btnRestore.BackColor = [System.Drawing.Color]::FromArgb(60, 60, 60)
@@ -683,7 +771,7 @@ function Show-TweakManagerMenu {
     $form.Controls.Add($btnRestore)
 
     $btnSelectAll = New-Object System.Windows.Forms.Button
-    $btnSelectAll.Text = "Marcar Todo"
+    $btnSelectAll.Text = Get-AegisTweakText -Key 'tweaks.btn_select_all' -Fallback 'Marcar Todo'
     $btnSelectAll.Location = New-Object System.Drawing.Point(20, 599)
     $btnSelectAll.Size = New-Object System.Drawing.Size(120, 30)
     $btnSelectAll.BackColor = [System.Drawing.Color]::FromArgb(60, 60, 60)
@@ -706,17 +794,31 @@ function Show-TweakManagerMenu {
         $grid.SuspendLayout()
         $grid.Rows.Clear()
 
-        $cat = $cmbCategory.SelectedItem
-        $items = if ($cat -eq "--- TODAS LAS CATEGORIAS ---") { $visibleTweaks }
-                 else { @($visibleTweaks | Where-Object { $_.Category -eq $cat }) }
+        $catIdx = $cmbCategory.SelectedIndex
+        $selectedCanonical = if ($catIdx -ge 0 -and $catIdx -lt $categoryByIndex.Count) { $categoryByIndex[$catIdx] } else { '__ALL__' }
+        $items = if ($selectedCanonical -eq '__ALL__') { $visibleTweaks }
+                 else { @($visibleTweaks | Where-Object { $_.Category -eq $selectedCanonical }) }
 
         $searchText = $txtSearch.Text.Trim()
         if (-not [string]::IsNullOrWhiteSpace($searchText)) {
             $items = @($items | Where-Object {
-                $_.Name.IndexOf($searchText, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+                $dispName = Get-AegisTweakDisplayName -Tweak $_
+                $dispDesc = Get-AegisTweakDisplayDescription -Tweak $_
+                $dispName.IndexOf($searchText, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+                $dispDesc.IndexOf($searchText, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+                ([string]$_.Name).IndexOf($searchText, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or
                 ([string]$_.Description).IndexOf($searchText, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
             })
         }
+
+        $txtRebootPc       = Get-AegisTweakText -Key 'tweaks.reboot_pc' -Fallback 'Reiniciar PC'
+        $txtRebootExplorer = Get-AegisTweakText -Key 'tweaks.reboot_explorer' -Fallback 'Reiniciar Explorer'
+        $txtRebootSession  = Get-AegisTweakText -Key 'tweaks.reboot_session' -Fallback 'Cerrar Sesion'
+        $txtRebootNone     = Get-AegisTweakText -Key 'tweaks.reboot_none' -Fallback '-'
+        $txtStateEnabled   = Get-AegisTweakText -Key 'tweaks.state_enabled' -Fallback 'Activado'
+        $txtStateDisabled  = Get-AegisTweakText -Key 'tweaks.state_disabled' -Fallback 'Desactivado'
+        $txtStateNa        = Get-AegisTweakText -Key 'tweaks.state_na' -Fallback 'N/A'
+        $txtStateUnknown   = Get-AegisTweakText -Key 'tweaks.state_unknown' -Fallback 'Desconocido'
 
         foreach ($tweak in $items) {
             $stableId = Get-AegisTweakStableId -Tweak $tweak
@@ -726,30 +828,30 @@ function Show-TweakManagerMenu {
             $row = $grid.Rows[$rowId]
             $row.Tag = $stableId
 
-            $row.Cells["Name"].Value = $tweak.Name
-            $row.Cells["Category"].Value = $tweak.Category
+            $row.Cells["Name"].Value = Get-AegisTweakDisplayName -Tweak $tweak
+            $row.Cells["Category"].Value = Get-AegisTweakDisplayCategory -Category ([string]$tweak.Category)
 
             $rebootTxt = switch ($tweak.RestartNeeded) {
-                "Reboot"   { "Reiniciar PC" }
-                "Explorer" { "Reiniciar Explorer" }
-                "Session"  { "Cerrar Sesion" }
-                default    { "-" }
+                "Reboot"   { $txtRebootPc }
+                "Explorer" { $txtRebootExplorer }
+                "Session"  { $txtRebootSession }
+                default    { $txtRebootNone }
             }
             $row.Cells["Reboot"].Value = $rebootTxt
 
             $state = if ($stateCache.ContainsKey($stableId)) { $stateCache[$stableId] } else { 'Unknown' }
 
             if ($state -eq 'Enabled') {
-                $row.Cells["Status"].Value = "Activado"
+                $row.Cells["Status"].Value = $txtStateEnabled
                 $row.Cells["Status"].Style.ForeColor = [System.Drawing.Color]::LightGreen
                 $row.Cells["Name"].Style.Font = $boldGridFont
             }
             elseif ($state -eq 'Disabled') {
-                $row.Cells["Status"].Value = "Desactivado"
+                $row.Cells["Status"].Value = $txtStateDisabled
                 $row.Cells["Status"].Style.ForeColor = [System.Drawing.Color]::Salmon
             }
             else {
-                $row.Cells["Status"].Value = if ($state -eq 'NotApplicable') { "N/A" } else { "Desconocido" }
+                $row.Cells["Status"].Value = if ($state -eq 'NotApplicable') { $txtStateNa } else { $txtStateUnknown }
                 $row.Cells["Check"].ReadOnly = $true
                 $row.DefaultCellStyle.ForeColor = [System.Drawing.Color]::Silver
             }
@@ -778,7 +880,7 @@ function Show-TweakManagerMenu {
         $progressBar.Value = 0
         $progressBar.Maximum = [Math]::Max(1, $visibleTweaks.Count)
         $progressBar.Visible = $true
-        $lblInfo.Text = "Consultando estado actual de ajustes (0/$($visibleTweaks.Count))..."
+        $lblInfo.Text = Get-AegisTweakText -Key 'tweaks.info_checking_states' -Fallback 'Consultando estado actual de ajustes ({0}/{1})...' -FormatArgs @(0, $visibleTweaks.Count)
         $form.Refresh()
         [System.Windows.Forms.Application]::DoEvents()
 
@@ -796,7 +898,7 @@ function Show-TweakManagerMenu {
                 $progressBar.Value = [Math]::Min($loadedCount, $progressBar.Maximum)
                 if (($swUi.ElapsedMilliseconds - $lastUiMs) -ge 100 -or $loadedCount -eq $visibleTweaks.Count) {
                     $lastUiMs = $swUi.ElapsedMilliseconds
-                    $lblInfo.Text = "Consultando estado actual de ajustes ($loadedCount/$($visibleTweaks.Count))..."
+                    $lblInfo.Text = Get-AegisTweakText -Key 'tweaks.info_checking_states' -Fallback 'Consultando estado actual de ajustes ({0}/{1})...' -FormatArgs @($loadedCount, $visibleTweaks.Count)
                     $form.Refresh()
                     [System.Windows.Forms.Application]::DoEvents()
                 }
@@ -823,12 +925,17 @@ function Show-TweakManagerMenu {
             $stableId = [string]$grid.SelectedRows[0].Tag
             if (-not [string]::IsNullOrEmpty($stableId) -and $tweakCache.ContainsKey($stableId)) {
                 $selectedTweak = $tweakCache[$stableId]
-                $desc = $selectedTweak.Description
-                $risk = if ($selectedTweak.PSObject.Properties['RiskLevel']) { [string]$selectedTweak.RiskLevel } else { 'Normal' }
-                if (-not [string]::IsNullOrWhiteSpace($desc)) {
-                    $lblDesc.Text = "Riesgo: $risk | $desc"
+                $desc = Get-AegisTweakDisplayDescription -Tweak $selectedTweak
+                $riskRaw = if ($selectedTweak.PSObject.Properties['RiskLevel']) { [string]$selectedTweak.RiskLevel } else { 'Normal' }
+                $riskLabel = if ($riskRaw -eq 'High') {
+                    Get-AegisTweakText -Key 'tweaks.risk_high' -Fallback 'Alto'
                 } else {
-                    $lblDesc.Text = "Sin descripcion disponible para este ajuste."
+                    Get-AegisTweakText -Key 'tweaks.risk_normal' -Fallback 'Normal'
+                }
+                if (-not [string]::IsNullOrWhiteSpace($desc)) {
+                    $lblDesc.Text = Get-AegisTweakText -Key 'tweaks.details_risk_desc' -Fallback 'Riesgo: {0} | {1}' -FormatArgs @($riskLabel, $desc)
+                } else {
+                    $lblDesc.Text = Get-AegisTweakText -Key 'tweaks.details_no_desc' -Fallback 'Sin descripcion disponible para este ajuste.'
                 }
             }
         }
@@ -856,18 +963,24 @@ function Show-TweakManagerMenu {
 
         if ($targets.Count -eq 0) { return }
 
-        $actionTxt = if ($Mode -eq 'Enable') { "ACTIVAR" } else { "RESTAURAR" }
-        if ([System.Windows.Forms.MessageBox]::Show("$actionTxt $($targets.Count) ajustes?", "Confirmar", 4, 32) -ne 'Yes') { return }
+        $actionTxt = if ($Mode -eq 'Enable') {
+            Get-AegisTweakText -Key 'tweaks.action_enable' -Fallback 'ACTIVAR'
+        } else {
+            Get-AegisTweakText -Key 'tweaks.action_restore' -Fallback 'RESTAURAR'
+        }
+        $confirmMsg = Get-AegisTweakText -Key 'tweaks.confirm_apply_msg' -Fallback '{0} {1} ajustes?' -FormatArgs @($actionTxt, $targets.Count)
+        $confirmTitle = Get-AegisTweakText -Key 'common.confirm' -Fallback 'Confirmar'
+        if ([System.Windows.Forms.MessageBox]::Show($confirmMsg, $confirmTitle, 4, 32) -ne 'Yes') { return }
 
         $highRiskTargets = @($targets | Where-Object { $_.PSObject.Properties['RiskLevel'] -and $_.RiskLevel -eq 'High' })
         if ($highRiskTargets.Count -gt 0) {
             Add-Type -AssemblyName Microsoft.VisualBasic
-            $names = ($highRiskTargets | Select-Object -ExpandProperty Name) -join "`n - "
-            $typed = [Microsoft.VisualBasic.Interaction]::InputBox(
-                "Los siguientes ajustes tienen riesgo alto:`n - $names`n`nEscribe APLICAR para continuar.",
-                'Confirmacion reforzada', ''
-            )
-            if ($typed -cne 'APLICAR') { return }
+            $names = ($highRiskTargets | ForEach-Object { Get-AegisTweakDisplayName -Tweak $_ }) -join "`n - "
+            $confirmToken = Get-AegisTweakText -Key 'tweaks.confirm_token' -Fallback 'APLICAR'
+            $highRiskPrompt = Get-AegisTweakText -Key 'tweaks.high_risk_prompt' -Fallback "Los siguientes ajustes tienen riesgo alto:`n - {0}`n`nEscribe {1} para continuar." -FormatArgs @($names, $confirmToken)
+            $highRiskTitle = Get-AegisTweakText -Key 'tweaks.high_risk_title' -Fallback 'Confirmacion reforzada'
+            $typed = [Microsoft.VisualBasic.Interaction]::InputBox($highRiskPrompt, $highRiskTitle, '')
+            if ($typed -cne $confirmToken) { return }
         }
 
         & $SetBusy -Busy $true
@@ -892,7 +1005,8 @@ function Show-TweakManagerMenu {
         try {
             foreach ($t in $targets) {
                 if (($swUi.ElapsedMilliseconds - $lastUiMs) -ge 100 -or $doneCount -eq 0) {
-                    $lblInfo.Text = "$actionTxt ($($doneCount + 1)/$($targets.Count)): $($t.Name)..."
+                    $tDisplayName = Get-AegisTweakDisplayName -Tweak $t
+                    $lblInfo.Text = Get-AegisTweakText -Key 'tweaks.info_applying' -Fallback '{0} ({1}/{2}): {3}...' -FormatArgs @($actionTxt, ($doneCount + 1), $targets.Count, $tDisplayName)
                     $form.Refresh()
                     [System.Windows.Forms.Application]::DoEvents()
                     $lastUiMs = $swUi.ElapsedMilliseconds
@@ -932,12 +1046,18 @@ function Show-TweakManagerMenu {
         [void](Complete-AegisOperationJournal -Journal $journal -Status $journalStatus -Results @($journalResults))
 
         & $LoadGrid
-        $summaryText = "Resultado: $successCount correctos, $errorCount errores."
-        if ($cancelledCount -gt 0) { $summaryText += " Omitidos/cancelados: $cancelledCount." }
-        [System.Windows.Forms.MessageBox]::Show($summaryText, "Ajustes", 0, $(if ($errorCount -eq 0) { 64 } else { 48 })) | Out-Null
+        $summaryText = Get-AegisTweakText -Key 'tweaks.summary_result' -Fallback 'Resultado: {0} correctos, {1} errores.' -FormatArgs @($successCount, $errorCount)
+        if ($cancelledCount -gt 0) {
+            $summaryText += ' ' + (Get-AegisTweakText -Key 'tweaks.summary_cancelled_suffix' -Fallback 'Omitidos/cancelados: {0}.' -FormatArgs @($cancelledCount))
+        }
+        [System.Windows.Forms.MessageBox]::Show($summaryText, (Get-AegisTweakText -Key 'tweaks.summary_title' -Fallback 'Ajustes'), 0, $(if ($errorCount -eq 0) { 64 } else { 48 })) | Out-Null
 
         if ($needExplorer -and -not $needRestart) {
-            if ([System.Windows.Forms.MessageBox]::Show("Se requiere reiniciar el Explorador. Hacerlo ahora?", "Aviso", 4, 32) -eq 'Yes') {
+            if ([System.Windows.Forms.MessageBox]::Show(
+                (Get-AegisTweakText -Key 'tweaks.prompt_restart_explorer' -Fallback 'Se requiere reiniciar el Explorador. Hacerlo ahora?'),
+                (Get-AegisTweakText -Key 'common.notice' -Fallback 'Aviso'),
+                4, 32
+            ) -eq 'Yes') {
 
                 $grid.ShowCellToolTips = $false
                 [System.Windows.Forms.Application]::DoEvents() 
@@ -950,7 +1070,11 @@ function Show-TweakManagerMenu {
             }
         }
         if ($needRestart) {
-            [System.Windows.Forms.MessageBox]::Show("Algunos cambios requieren reiniciar el PC para surtir efecto.", "Reinicio Requerido", 0, 48) | Out-Null
+            [System.Windows.Forms.MessageBox]::Show(
+                (Get-AegisTweakText -Key 'tweaks.msg_reboot_required' -Fallback 'Algunos cambios requieren reiniciar el PC para surtir efecto.'),
+                (Get-AegisTweakText -Key 'tweaks.title_reboot_required' -Fallback 'Reinicio Requerido'),
+                0, 48
+            ) | Out-Null
         }
     }
 

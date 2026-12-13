@@ -252,6 +252,28 @@ function Write-AegisConsoleFrameRow {
     Write-Host ' │' -ForegroundColor DarkCyan
 }
 
+function Get-AegisUIText {
+    param(
+        [Parameter(Mandatory=$true)][string]$Key,
+        [Parameter(Mandatory=$true)][string]$Fallback,
+        [object[]]$FormatArgs = @()
+    )
+    if (Get-Command -Name Get-AegisString -ErrorAction SilentlyContinue) {
+        $resolved = if ($FormatArgs -and $FormatArgs.Count -gt 0) {
+            Get-AegisString $Key @FormatArgs
+        } else {
+            Get-AegisString $Key
+        }
+        if (-not [string]::IsNullOrWhiteSpace($resolved) -and $resolved -ne $Key) {
+            return $resolved
+        }
+    }
+    if ($FormatArgs -and $FormatArgs.Count -gt 0) {
+        try { return [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, $Fallback, $FormatArgs) } catch {}
+    }
+    return $Fallback
+}
+
 function Write-AegisMenuHeading {
     param(
         [Parameter(Mandatory=$true)][string]$Title,
@@ -270,15 +292,19 @@ function Write-AegisMenuHeading {
         $brandLine = $brand.PadRight($contentWidth - $edition.Length) + $edition
     }
 
-    $path = 'PANEL PRINCIPAL'
-    if ($Title -ne 'Inicio') {
-        $parts = @('INICIO') + @($Parent | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
+    $homeTitle = Get-AegisUIText -Key 'menu.main.heading_title' -Fallback 'Inicio'
+    $isHome = ($Title -eq 'Inicio' -or $Title -eq $homeTitle)
+
+    $path = Get-AegisUIText -Key 'ui.panel_principal' -Fallback 'PANEL PRINCIPAL'
+    if (-not $isHome) {
+        $homeUpper = Get-AegisUIText -Key 'ui.inicio_upper' -Fallback 'INICIO'
+        $parts = @($homeUpper) + @($Parent | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
         if ($parts.Count -gt 1) {
             $path = ($parts -join '  / ').ToUpperInvariant()
         }
     }
 
-    $displayTitle = if ($Title -eq 'Inicio') { 'CENTRO DE CONTROL' } else { $Title.ToUpperInvariant() }
+    $displayTitle = if ($isHome) { Get-AegisUIText -Key 'ui.centro_control' -Fallback 'CENTRO DE CONTROL' } else { $Title.ToUpperInvariant() }
 
     Write-Host ('  ╭' + $rule + '╮') -ForegroundColor DarkCyan
     Write-AegisConsoleFrameRow -Text $brandLine -ContentWidth $contentWidth -ForegroundColor Cyan -Bold
@@ -441,7 +467,7 @@ function Show-AegisConsoleMenu {
         }
         $ruleWidth = [Math]::Max(1, $menuWidth - 4)
         Write-Host ('  ┌' + ('─' * $ruleWidth) + '┐') -ForegroundColor DarkCyan
-        $caption = 'DETALLE DE LA OPCIÓN'
+        $caption = Get-AegisUIText -Key 'ui.detalle_opcion' -Fallback 'DETALLE DE LA OPCIÓN'
         if ($caption.Length -gt $innerWidth) { $caption = $caption.Substring(0, $innerWidth) }
         Write-Host ('  │ ' + $caption.PadRight($innerWidth) + ' │') -ForegroundColor Cyan
         for ($j = 0; $j -lt $maxHintLines; $j++) {
@@ -498,8 +524,8 @@ function Show-AegisConsoleMenu {
 
     if ([string]::IsNullOrWhiteSpace($FooterText)) {
         $keys = if ($useGrid) { '↑ ↓ ← →' } else { '↑ ↓' }
-        $FooterText = "  $keys  Navegar   ·   Enter  Abrir"
-        if ($AllowBack) { $FooterText += '   ·   Esc  Regresar' }
+        $FooterText = Get-AegisUIText -Key 'ui.footer_nav' -Fallback "  {0}  Navegar   ·   Enter  Abrir" -FormatArgs @($keys)
+        if ($AllowBack) { $FooterText += (Get-AegisUIText -Key 'ui.footer_back' -Fallback '   ·   Esc  Regresar') }
     }
 
     $menuWrapWidth = $menuWidth
@@ -517,7 +543,7 @@ function Show-AegisConsoleMenu {
     } catch { $interactiveOk = $false }
 
     if (-not $interactiveOk) {
-        Write-Host '  SELECCIONA UNA ACCIÓN' -ForegroundColor Cyan
+        Write-Host (Get-AegisUIText -Key 'ui.selecciona_accion' -Fallback '  SELECCIONA UNA ACCIÓN') -ForegroundColor Cyan
         Write-Host ('  ' + ('─' * [Math]::Max(12, $menuWidth - 2))) -ForegroundColor DarkGray
         $number = 0
         foreach ($entry in $entries) {
@@ -548,10 +574,10 @@ function Show-AegisConsoleMenu {
             if ($AllowBack) { return $BackValue }
             return
         }
-        $prompt = "Selecciona la posición de la opción mostrada (1–$number)"
+        $prompt = Get-AegisUIText -Key 'ui.prompt_pos' -Fallback "Selecciona la posición de la opción mostrada (1–{0})" -FormatArgs @($number)
         if ($AllowBack) {
-            $backLabel = if ($BackValue -eq 'EXIT') { 'salir' } else { 'regresar' }
-            $prompt += " o 0 para $backLabel"
+            $backLabel = if ($BackValue -eq 'EXIT') { Get-AegisUIText -Key 'ui.prompt_exit' -Fallback 'salir' } else { Get-AegisUIText -Key 'ui.prompt_return' -Fallback 'regresar' }
+            $prompt += Get-AegisUIText -Key 'ui.prompt_back_suffix' -Fallback " o 0 para {0}" -FormatArgs @($backLabel)
         }
         while ($true) {
             $answer = Read-Host $prompt
@@ -569,7 +595,7 @@ function Show-AegisConsoleMenu {
     try {
         try { [Console]::CursorVisible = $false } catch { }
 
-        Write-Host '  SELECCIONA UNA ACCIÓN' -ForegroundColor Cyan
+        Write-Host (Get-AegisUIText -Key 'ui.selecciona_accion' -Fallback '  SELECCIONA UNA ACCIÓN') -ForegroundColor Cyan
         Write-Host ('  ' + ('─' * [Math]::Max(12, $menuWidth - 2))) -ForegroundColor DarkGray
         $totalRows = 2
 

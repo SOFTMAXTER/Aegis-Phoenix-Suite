@@ -80,7 +80,7 @@ function Get-CleanableSize {
             }
         }
         catch {
-            Write-Warning "No se pudo calcular el tamaño de '$path': $($_.Exception.Message)"
+            Write-Warning (Get-AegisString 'cleaning.warn_calc_size' $path $_.Exception.Message)
         }
     }
     return $totalSize
@@ -94,11 +94,11 @@ function Remove-FilesSafely {
         [switch]$ForceSystemFiles = $false
     )
     
-    Write-Host "   - Limpiando: $Path" -ForegroundColor Gray
+    Write-Host (Get-AegisString 'cleaning.console_cleaning_path' $Path) -ForegroundColor Gray
     
     $result = [ordered]@{ Path=$Path; Scanned=0; Deleted=0; Failed=0; FreedBytes=[long]0; Errors=[System.Collections.Generic.List[string]]::new() }
     if (-not (Test-Path -LiteralPath $Path -PathType Container)) {
-        Write-Host "     [INFO] La ruta '$Path' no existe." -ForegroundColor Gray
+        Write-Host (Get-AegisString 'cleaning.console_path_not_found' $Path) -ForegroundColor Gray
         return [PSCustomObject]$result
     }
 
@@ -146,7 +146,7 @@ function Remove-FilesSafely {
 
     foreach ($errorDetail in $result.Errors) { Write-Log -LogLevel WARN -Message "LIMPIEZA: $errorDetail" }
     $percent = if ($result.Scanned -gt 0) { [math]::Round(($result.Deleted / $result.Scanned) * 100, 1) } else { 100 }
-    Write-Host "     [RESULTADO] Eliminados $($result.Deleted) de $($result.Scanned) archivos ($percent%). Fallos: $($result.Failed)" -ForegroundColor $(if ($result.Failed -eq 0) { 'Green' } else { 'Yellow' })
+    Write-Host (Get-AegisString 'cleaning.console_remove_result' $result.Deleted $result.Scanned $percent $result.Failed) -ForegroundColor $(if ($result.Failed -eq 0) { 'Green' } else { 'Yellow' })
     return [PSCustomObject]$result
 }
 
@@ -319,6 +319,9 @@ function Invoke-AegisCleaningProcess {
 
     $resolvedCommand = Get-Command -Name $FilePath -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $resolvedCommand -and -not (Test-Path -LiteralPath $FilePath -PathType Leaf)) {
+        if (Get-Command -Name Get-AegisString -ErrorAction SilentlyContinue) {
+            throw (Get-AegisString 'cleaning.err_exe_missing' $FilePath)
+        }
         throw "No se encontro el ejecutable requerido: $FilePath"
     }
     $resolvedPath = if ($resolvedCommand) { $resolvedCommand.Source } else { $FilePath }
@@ -363,7 +366,12 @@ function Invoke-AegisCleaningProcess {
     $stderrTask = $null
 
     try {
-        if (-not $process.Start()) { throw "No fue posible iniciar '$FilePath'." }
+        if (-not $process.Start()) {
+            if (Get-Command -Name Get-AegisString -ErrorAction SilentlyContinue) {
+                throw (Get-AegisString 'cleaning.err_process_start' $FilePath)
+            }
+            throw "No fue posible iniciar '$FilePath'."
+        }
         try { [void]$process.Handle } catch {}
 
         if (-not $GuiWindow) {
@@ -498,8 +506,12 @@ function Invoke-AegisCleaningProcess {
         DurationMs = [math]::Round(((Get-Date) - $startedAt).TotalMilliseconds)
     }
     if (-not $result.Succeeded -and -not $cancelled -and -not $NoThrow) {
-        $reason = if ($timedOut) { "Tiempo de espera agotado ($TimeoutSeconds s)." } else { "Codigo de salida $exitCode." }
         $detail = @($stderr, $stdout) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -First 1
+        if (Get-Command -Name Get-AegisString -ErrorAction SilentlyContinue) {
+            $reason = if ($timedOut) { Get-AegisString 'cleaning.reason_timeout' $TimeoutSeconds } else { Get-AegisString 'cleaning.reason_exit_code' $exitCode }
+            throw (Get-AegisString 'cleaning.err_process_failed' $FilePath $reason ([string]$detail))
+        }
+        $reason = if ($timedOut) { "Tiempo de espera agotado ($TimeoutSeconds s)." } else { "Codigo de salida $exitCode." }
         throw "$FilePath fallo. $reason $detail"
     }
     return $result
@@ -513,7 +525,7 @@ function Show-CleaningMenu {
 
     # --- 1. CONFIGURACION DEL FORMULARIO ---
     $form = New-Object System.Windows.Forms.Form
-    $form.Text = "Aegis Phoenix - Limpieza de Sistema"
+    $form.Text = Get-AegisString 'cleaning.form_title'
     $form.Size = New-Object System.Drawing.Size(900, 650)
     $form.StartPosition = "CenterScreen"
     $form.FormBorderStyle = "FixedDialog"
@@ -532,14 +544,14 @@ function Show-CleaningMenu {
 
     # --- 3. UI SUPERIOR ---
     $lblTitle = New-Object System.Windows.Forms.Label
-    $lblTitle.Text = "Limpieza Profunda de Disco"
+    $lblTitle.Text = Get-AegisString 'cleaning.header_title'
     $lblTitle.Font = New-Object System.Drawing.Font("Segoe UI", 12, [System.Drawing.FontStyle]::Bold)
     $lblTitle.Location = New-Object System.Drawing.Point(20, 15)
     $lblTitle.AutoSize = $true
     $form.Controls.Add($lblTitle)
 
     $btnScan = New-Object System.Windows.Forms.Button
-    $btnScan.Text = "Analizar Espacio (Scan)"
+    $btnScan.Text = Get-AegisString 'cleaning.btn_scan'
     $btnScan.Location = New-Object System.Drawing.Point(700, 20)
     $btnScan.Size = New-Object System.Drawing.Size(160, 30)
     $btnScan.BackColor = [System.Drawing.Color]::FromArgb(60, 60, 60)
@@ -577,27 +589,27 @@ function Show-CleaningMenu {
 
     # Columnas
     $colCheck = New-Object System.Windows.Forms.DataGridViewCheckBoxColumn
-    $colCheck.HeaderText = "X"
+    $colCheck.HeaderText = Get-AegisString 'cleaning.col_check'
     $colCheck.Width = 30
     $colCheck.Name = "Check"
     $grid.Columns.Add($colCheck) | Out-Null
 
     $colCat = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
-    $colCat.HeaderText = "Categoria"
+    $colCat.HeaderText = Get-AegisString 'cleaning.col_category'
     $colCat.Name = "Category"
     $colCat.ReadOnly = $true
     $colCat.Width = 150
     $grid.Columns.Add($colCat) | Out-Null
 
     $colDesc = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
-    $colDesc.HeaderText = "Descripcion"
+    $colDesc.HeaderText = Get-AegisString 'cleaning.col_description'
     $colDesc.Name = "Desc"
     $colDesc.ReadOnly = $true
     $colDesc.Width = 350
     $grid.Columns.Add($colDesc) | Out-Null
 
     $colSize = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
-    $colSize.HeaderText = "Tamano Detectado"
+    $colSize.HeaderText = Get-AegisString 'cleaning.col_size'
     $colSize.Name = "Size"
     $colSize.ReadOnly = $true
     $colSize.Width = 120
@@ -611,10 +623,11 @@ function Show-CleaningMenu {
     $form.Controls.Add($grid)
 
     # --- 5. AGREGAR FILAS BASE ---
-    $row1 = $grid.Rows.Add($false, "Archivos Temporales", "Temporales de Windows, Logs, Dumps de error, Prefetch.", "Pendiente...", "TEMP")
-    $row2 = $grid.Rows.Add($false, "Caches del Sistema", "Cache de DirectX, NVIDIA, Miniaturas (Requiere reinicio de Explorer).", "Pendiente...", "CACHE")
-    $row3 = $grid.Rows.Add($false, "Papelera de Reciclaje", "Archivos borrados por el usuario.", "Pendiente...", "BIN")
-    $row4 = $grid.Rows.Add($false, "Limpieza Profunda (Admin)", "Componentes y actualizaciones antiguas mediante DISM/CleanMgr.", "N/A", "DEEP")
+    $pendingText = Get-AegisString 'cleaning.status_pending'
+    $row1 = $grid.Rows.Add($false, (Get-AegisString 'cleaning.row_temp_cat'), (Get-AegisString 'cleaning.row_temp_desc'), $pendingText, "TEMP")
+    $row2 = $grid.Rows.Add($false, (Get-AegisString 'cleaning.row_cache_cat'), (Get-AegisString 'cleaning.row_cache_desc'), $pendingText, "CACHE")
+    $row3 = $grid.Rows.Add($false, (Get-AegisString 'cleaning.row_bin_cat'), (Get-AegisString 'cleaning.row_bin_desc'), $pendingText, "BIN")
+    $row4 = $grid.Rows.Add($false, (Get-AegisString 'cleaning.row_deep_cat'), (Get-AegisString 'cleaning.row_deep_desc'), (Get-AegisString 'cleaning.size_na'), "DEEP")
     
     # Colorear la fila DEEP para advertencia
     $grid.Rows[$row4].DefaultCellStyle.ForeColor = [System.Drawing.Color]::Orange
@@ -628,7 +641,7 @@ function Show-CleaningMenu {
     $form.Controls.Add($progressBar)
 
     $lblStatus = New-Object System.Windows.Forms.Label
-    $lblStatus.Text = "Pulsa 'Analizar Espacio' para comenzar."
+    $lblStatus.Text = Get-AegisString 'cleaning.status_ready'
     $lblStatus.Location = New-Object System.Drawing.Point(20, 470)
     $lblStatus.AutoSize = $true
     $lblStatus.ForeColor = [System.Drawing.Color]::Yellow
@@ -636,7 +649,7 @@ function Show-CleaningMenu {
 
     # --- 7. BOTONES INFERIORES ---
     $btnClean = New-Object System.Windows.Forms.Button
-    $btnClean.Text = "EJECUTAR LIMPIEZA SELECCIONADA"
+    $btnClean.Text = Get-AegisString 'cleaning.btn_run_clean'
     $btnClean.Location = New-Object System.Drawing.Point(560, 520)
     $btnClean.Size = New-Object System.Drawing.Size(300, 50)
     $btnClean.BackColor = [System.Drawing.Color]::Crimson
@@ -646,7 +659,7 @@ function Show-CleaningMenu {
     $form.Controls.Add($btnClean)
 
     $chkForce = New-Object System.Windows.Forms.CheckBox
-    $chkForce.Text = "Cerrar navegadores de forma controlada"
+    $chkForce.Text = Get-AegisString 'cleaning.chk_close_browsers'
     $chkForce.Location = New-Object System.Drawing.Point(20, 520)
     $chkForce.AutoSize = $true
     $chkForce.Checked = $false
@@ -659,7 +672,7 @@ function Show-CleaningMenu {
     }
 
     $btnFocusCleanMgr = New-Object System.Windows.Forms.Button
-    $btnFocusCleanMgr.Text = "Mostrar ventana de CleanMgr"
+    $btnFocusCleanMgr.Text = Get-AegisString 'cleaning.btn_show_cleanmgr'
     $btnFocusCleanMgr.Location = New-Object System.Drawing.Point(20, 552)
     $btnFocusCleanMgr.Size = New-Object System.Drawing.Size(220, 30)
     $btnFocusCleanMgr.BackColor = [System.Drawing.Color]::FromArgb(60, 60, 60)
@@ -670,7 +683,7 @@ function Show-CleaningMenu {
     $form.Controls.Add($btnFocusCleanMgr)
 
     $btnCancelClean = New-Object System.Windows.Forms.Button
-    $btnCancelClean.Text = "Cancelar proceso"
+    $btnCancelClean.Text = Get-AegisString 'cleaning.btn_cancel'
     $btnCancelClean.Location = New-Object System.Drawing.Point(255, 552)
     $btnCancelClean.Size = New-Object System.Drawing.Size(160, 30)
     $btnCancelClean.BackColor = [System.Drawing.Color]::FromArgb(150, 55, 45)
@@ -691,10 +704,10 @@ function Show-CleaningMenu {
 
     $btnCancelClean.Add_Click({
         if (-not $cleanState.IsRunning) { return }
-        if ([System.Windows.Forms.MessageBox]::Show($form, "Deseas cancelar la limpieza profunda en curso?", "Cancelar limpieza", [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Question) -eq 'Yes') {
+        if ([System.Windows.Forms.MessageBox]::Show($form, (Get-AegisString 'cleaning.msg_cancel_confirm'), (Get-AegisString 'cleaning.title_cancel_confirm'), [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Question) -eq 'Yes') {
             $cleanState.CancelRequested = $true
             $btnCancelClean.Enabled = $false
-            $lblStatus.Text = "Cancelando operacion en curso..."
+            $lblStatus.Text = Get-AegisString 'cleaning.status_cancelling'
             $lblStatus.ForeColor = [System.Drawing.Color]::Orange
             $form.Refresh()
         }
@@ -719,7 +732,7 @@ function Show-CleaningMenu {
         param($sender, $e)
         if ($cleanState.IsRunning) {
             $e.Cancel = $true
-            [System.Windows.Forms.MessageBox]::Show($form, "Hay una operacion en curso. Espera a que finalice antes de cerrar esta ventana.", "Operacion en curso", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information) | Out-Null
+            [System.Windows.Forms.MessageBox]::Show($form, (Get-AegisString 'cleaning.msg_operation_running'), (Get-AegisString 'cleaning.title_operation_running'), [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information) | Out-Null
         }
     })
 
@@ -734,23 +747,23 @@ function Show-CleaningMenu {
         $progressBar.Maximum = 3
         $progressBar.Visible = $true
         $lblStatus.ForeColor = [System.Drawing.Color]::Yellow
-        $lblStatus.Text = "Calculando archivos temporales (1/3)..."
+        $lblStatus.Text = Get-AegisString 'cleaning.status_scan_temp'
         $form.Refresh()
         [System.Windows.Forms.Application]::DoEvents()
 
         $shell = $null
         try {
             $sizeTemp = Get-CleanableSize -Paths $tempPaths
-            $grid.Rows[0].Cells["Size"].Value = "$([math]::Round($sizeTemp / 1MB, 2)) MB"
+            $grid.Rows[0].Cells["Size"].Value = Get-AegisString 'cleaning.size_mb' ([math]::Round($sizeTemp / 1MB, 2))
             $progressBar.Value = 1
-            $lblStatus.Text = "Calculando caches del sistema (2/3)..."
+            $lblStatus.Text = Get-AegisString 'cleaning.status_scan_cache'
             $form.Refresh()
             [System.Windows.Forms.Application]::DoEvents()
 
             $sizeCache = Get-CleanableSize -Paths $cachePaths
-            $grid.Rows[1].Cells["Size"].Value = "$([math]::Round($sizeCache / 1MB, 2)) MB"
+            $grid.Rows[1].Cells["Size"].Value = Get-AegisString 'cleaning.size_mb' ([math]::Round($sizeCache / 1MB, 2))
             $progressBar.Value = 2
-            $lblStatus.Text = "Calculando Papelera de Reciclaje (3/3)..."
+            $lblStatus.Text = Get-AegisString 'cleaning.status_scan_bin'
             $form.Refresh()
             [System.Windows.Forms.Application]::DoEvents()
 
@@ -764,12 +777,12 @@ function Show-CleaningMenu {
                     try { $sizeBin += [long]$item.Size } catch {}
                 }
             }
-            $grid.Rows[2].Cells["Size"].Value = "$([math]::Round($sizeBin / 1MB, 2)) MB"
+            $grid.Rows[2].Cells["Size"].Value = Get-AegisString 'cleaning.size_mb' ([math]::Round($sizeBin / 1MB, 2))
             $progressBar.Value = 3
-            $lblStatus.Text = "Analisis completado."
+            $lblStatus.Text = Get-AegisString 'cleaning.status_scan_done'
             $lblStatus.ForeColor = [System.Drawing.Color]::LightGreen
         } catch {
-            $lblStatus.Text = "Analisis parcial: $($_.Exception.Message)"
+            $lblStatus.Text = Get-AegisString 'cleaning.status_scan_partial' $_.Exception.Message
             $lblStatus.ForeColor = [System.Drawing.Color]::Orange
             Write-Log -LogLevel WARN -Message "LIMPIEZA: Analisis parcial: $($_.Exception.Message)"
         } finally {
@@ -807,18 +820,18 @@ function Show-CleaningMenu {
         }
 
         if ($tasks.Count -eq 0) {
-            [System.Windows.Forms.MessageBox]::Show($form, "Selecciona al menos una categoria.", "Aviso", 0, 48) | Out-Null
+            [System.Windows.Forms.MessageBox]::Show($form, (Get-AegisString 'cleaning.msg_select_category'), (Get-AegisString 'common.notice'), 0, 48) | Out-Null
             return
         }
 
         # Advertencia especial para DEEP CLEAN
         if ($tasks -contains "DEEP") {
-            $warn = "Has seleccionado 'Limpieza Profunda'.`n`n- Se ejecutaran DISM y CleanMgr, que pueden retirar instalaciones anteriores.`n- No se forzaran permisos ni se borrara Windows.old manualmente.`n- El proceso puede tardar mucho.`n`nDeseas continuar?"
-            if ([System.Windows.Forms.MessageBox]::Show($form, $warn, "Advertencia Critica", 4, 48) -ne 'Yes') { return }
+            $warn = Get-AegisString 'cleaning.msg_deep_warning'
+            if ([System.Windows.Forms.MessageBox]::Show($form, $warn, (Get-AegisString 'common.critical_warning'), 4, 48) -ne 'Yes') { return }
         }
 
         # Confirmacion general
-        if ([System.Windows.Forms.MessageBox]::Show($form, "Iniciar proceso de limpieza?", "Confirmar", 4, 32) -ne 'Yes') { return }
+        if ([System.Windows.Forms.MessageBox]::Show($form, (Get-AegisString 'cleaning.msg_start_confirm'), (Get-AegisString 'common.confirm'), 4, 32) -ne 'Yes') { return }
 
         $cleanState.IsRunning = $true
         $cleanState.CancelRequested = $false
@@ -843,7 +856,7 @@ function Show-CleaningMenu {
         # Cerrar procesos si es necesario
         if ($tasks -contains "TEMP" -or $tasks -contains "CACHE") {
             if ($chkForce.Checked) {
-                $lblStatus.Text = "Solicitando el cierre de navegadores..."
+                $lblStatus.Text = Get-AegisString 'cleaning.status_closing_browsers'
                 $lblStatus.ForeColor = [System.Drawing.Color]::Yellow
                 $form.Refresh()
                 [System.Windows.Forms.Application]::DoEvents()
@@ -870,7 +883,7 @@ function Show-CleaningMenu {
             try {
             switch ($type) {
                 "TEMP" {
-                    $lblStatus.Text = "Limpiando archivos temporales..."
+                    $lblStatus.Text = Get-AegisString 'cleaning.status_cleaning_temp'
                     [System.Windows.Forms.Application]::DoEvents()
                     foreach ($path in $tempPaths) {
                         if (Test-Path -LiteralPath $path) {
@@ -882,7 +895,7 @@ function Show-CleaningMenu {
                     }
                 }
                 "CACHE" {
-                    $lblStatus.Text = "Limpiando caches y reiniciando Explorer..."
+                    $lblStatus.Text = Get-AegisString 'cleaning.status_cleaning_cache'
                     [System.Windows.Forms.Application]::DoEvents()
                     
                     Stop-Process -Name "explorer" -Force -ErrorAction SilentlyContinue
@@ -916,7 +929,7 @@ function Show-CleaningMenu {
                     }
                 }
                 "BIN" {
-                    $lblStatus.Text = "Vaciando Papelera de Reciclaje..."
+                    $lblStatus.Text = Get-AegisString 'cleaning.status_cleaning_bin'
                     [System.Windows.Forms.Application]::DoEvents()
                     $shellBin = $null
                     try {
@@ -944,7 +957,7 @@ function Show-CleaningMenu {
                     $progressBar.Value = 0
                     $progressBar.Style = "Marquee"
                     $progressBar.MarqueeAnimationSpeed = 30
-                    $lblStatus.Text = "Limpieza profunda (1/2): Ejecutando DISM StartComponentCleanup..."
+                    $lblStatus.Text = Get-AegisString 'cleaning.status_deep_dism_init'
                     $lblStatus.ForeColor = [System.Drawing.Color]::Cyan
                     $form.Refresh()
                     [System.Windows.Forms.Application]::DoEvents()
@@ -975,7 +988,7 @@ function Show-CleaningMenu {
                                     $progressBar.Value = [int][Math]::Round($clampedPct)
                                     $elapsedText = & $formatElapsed ((Get-Date) - $dismState.StartAt)
                                     $lblStatus.ForeColor = [System.Drawing.Color]::Cyan
-                                    $lblStatus.Text = "Limpieza profunda (1/2): DISM StartComponentCleanup ($([Math]::Round($clampedPct, 1))%) - $elapsedText"
+                                    $lblStatus.Text = Get-AegisString 'cleaning.status_deep_dism_pct' ([Math]::Round($clampedPct, 1)) $elapsedText
                                     $form.Refresh()
                                 }
                             }
@@ -985,7 +998,7 @@ function Show-CleaningMenu {
                             $elapsedText = & $formatElapsed $elapsed
                             if ($null -ne $dismState.Percent) {
                                 $lblStatus.ForeColor = [System.Drawing.Color]::Cyan
-                                $lblStatus.Text = "Limpieza profunda (1/2): DISM StartComponentCleanup ($([Math]::Round($dismState.Percent, 1))%) - $elapsedText"
+                                $lblStatus.Text = Get-AegisString 'cleaning.status_deep_dism_pct' ([Math]::Round($dismState.Percent, 1)) $elapsedText
                                 return
                             }
                             if ($elapsed.TotalSeconds -ge 15) {
@@ -996,12 +1009,12 @@ function Show-CleaningMenu {
                                 }
                                 if ($dismState.TiBusy) {
                                     $lblStatus.ForeColor = [System.Drawing.Color]::Gold
-                                    $lblStatus.Text = "Limpieza profunda (1/2): DISM esperando cola de Windows Update (TiWorker) - $elapsedText"
+                                    $lblStatus.Text = Get-AegisString 'cleaning.status_deep_dism_tiworker' $elapsedText
                                     return
                                 }
                             }
                             $lblStatus.ForeColor = [System.Drawing.Color]::Cyan
-                            $lblStatus.Text = "Limpieza profunda (1/2): Ejecutando DISM StartComponentCleanup... ($elapsedText)"
+                            $lblStatus.Text = Get-AegisString 'cleaning.status_deep_dism_running' $elapsedText
                         }
 
                         if ($dismResult.Cancelled) {
@@ -1029,7 +1042,7 @@ function Show-CleaningMenu {
                                 $progressBar.Value = 0
                                 $progressBar.Style = "Marquee"
                                 $progressBar.MarqueeAnimationSpeed = 30
-                                $lblStatus.Text = "Limpieza profunda (2/2): Ejecutando Liberador de espacio en disco (CleanMgr)..."
+                                $lblStatus.Text = Get-AegisString 'cleaning.status_deep_cleanmgr_init'
                                 $lblStatus.ForeColor = [System.Drawing.Color]::Cyan
                                 $form.Refresh()
                                 [System.Windows.Forms.Application]::DoEvents()
@@ -1047,7 +1060,7 @@ function Show-CleaningMenu {
                                         param($elapsed, $proc)
                                         if (-not $cleanState.CancelRequested) {
                                             $lblStatus.ForeColor = [System.Drawing.Color]::Cyan
-                                            $lblStatus.Text = "Limpieza profunda (2/2): Ejecutando Liberador de espacio en disco (CleanMgr)... ($(& $formatElapsed $elapsed))"
+                                            $lblStatus.Text = Get-AegisString 'cleaning.status_deep_cleanmgr_running' (& $formatElapsed $elapsed)
                                         }
                                     }
                                     if ($cleanMgrResult.Cancelled) {
@@ -1069,7 +1082,7 @@ function Show-CleaningMenu {
                                 $winOldPath = "$env:SystemDrive\Windows.old"
                                 if (Test-Path -LiteralPath $winOldPath) {
                                     Write-Log -LogLevel WARN -Message "LIMPIEZA: Windows.old permanece tras DISM/CleanMgr; no se forzo su eliminacion."
-                                    $lblStatus.Text = "Windows.old permanece; usa Configuracion > Almacenamiento."
+                                    $lblStatus.Text = Get-AegisString 'cleaning.status_winold_remains'
                                 }
                             }
                         }
@@ -1136,17 +1149,17 @@ function Show-CleaningMenu {
 
         $freedMB = [math]::Round($totalFreed / 1MB, 2)
         if ($wasCancelled) {
-            $lblStatus.Text = "Limpieza cancelada por el usuario."
+            $lblStatus.Text = Get-AegisString 'cleaning.status_cancelled'
             $lblStatus.ForeColor = [System.Drawing.Color]::Orange
-            $msg = "Proceso cancelado por el usuario. Errores: $cleanErrors."
-            if ($totalFreed -gt 0) { $msg += "`n`nEspacio recuperado aprox: $freedMB MB" }
-            [System.Windows.Forms.MessageBox]::Show($form, $msg, "Cancelado", 0, 48) | Out-Null
+            $msg = Get-AegisString 'cleaning.msg_cancelled' $cleanErrors
+            if ($totalFreed -gt 0) { $msg += (Get-AegisString 'cleaning.msg_freed_space' $freedMB) }
+            [System.Windows.Forms.MessageBox]::Show($form, $msg, (Get-AegisString 'common.cancelled'), 0, 48) | Out-Null
         } else {
-            $lblStatus.Text = "Limpieza finalizada."
+            $lblStatus.Text = Get-AegisString 'cleaning.status_completed'
             $lblStatus.ForeColor = [System.Drawing.Color]::LightGreen
-            $msg = "Proceso terminado. Errores: $cleanErrors."
-            if ($totalFreed -gt 0) { $msg += "`n`nEspacio recuperado aprox: $freedMB MB" }
-            [System.Windows.Forms.MessageBox]::Show($form, $msg, "Resultado", 0, $(if ($cleanErrors -eq 0) { 64 } else { 48 })) | Out-Null
+            $msg = Get-AegisString 'cleaning.msg_completed' $cleanErrors
+            if ($totalFreed -gt 0) { $msg += (Get-AegisString 'cleaning.msg_freed_space' $freedMB) }
+            [System.Windows.Forms.MessageBox]::Show($form, $msg, (Get-AegisString 'common.result'), 0, $(if ($cleanErrors -eq 0) { 64 } else { 48 })) | Out-Null
         }
     })
 
@@ -1161,13 +1174,13 @@ function Clean-BrowserCaches {
 
     Write-Log -LogLevel INFO -Message "MANTENIMIENTO: Inicio de limpieza robusta de navegadores."
     Clear-Host
-    Write-AegisMenuHeading -Title 'Limpiar cachés de navegadores' -Parent 'Mantenimiento y limpieza'
+    Write-AegisMenuHeading -Title (Get-AegisString 'cleaning.browser_heading_title') -Parent (Get-AegisString 'cleaning.browser_heading_parent')
     Write-Host ""
-    Write-Host "   [!] ADVERTENCIA: Se solicitara cerrar los navegadores y solo se forzara si no responden." -ForegroundColor Yellow
-    Write-Host "   [i] Se verificara que los archivos no esten bloqueados." -ForegroundColor Gray
+    Write-Host (Get-AegisString 'cleaning.browser_warn_close') -ForegroundColor Yellow
+    Write-Host (Get-AegisString 'cleaning.browser_info_locks') -ForegroundColor Gray
     Write-Host ""
     
-    if ((Read-Host "Deseas continuar? (S/N)").ToUpper() -ne 'S') { return }
+    if (-not (Test-AegisYesResponse (Read-Host (Get-AegisString 'cleaning.browser_confirm')))) { return }
 
     # Definición expandida de objetivos
     $browsers = @(
@@ -1191,8 +1204,8 @@ function Clean-BrowserCaches {
     foreach ($browserGroup in ($browsers | Group-Object Process)) {
         $processName = $browserGroup.Name
         $displayNames = ($browserGroup.Group.Name -join ', ')
-        Write-Host "`n[+] Analizando: $displayNames..." -ForegroundColor Cyan
-        if (-not $PSCmdlet.ShouldProcess($displayNames, "Cerrar el navegador una vez y eliminar sus carpetas de cache")) { continue }
+        Write-Host (Get-AegisString 'cleaning.browser_analyzing' $displayNames) -ForegroundColor Cyan
+        if (-not $PSCmdlet.ShouldProcess($displayNames, (Get-AegisString 'cleaning.browser_should_process'))) { continue }
 
         $processes = @(Get-Process -Name $processName -ErrorAction SilentlyContinue)
         foreach ($browserProcess in $processes) { try { [void]$browserProcess.CloseMainWindow() } catch {} }
@@ -1215,14 +1228,14 @@ function Clean-BrowserCaches {
 
     $totalFreedMB = [math]::Round($globalFreed / 1MB, 2)
     Write-Host "`n-------------------------------------------------------" -ForegroundColor Cyan
-    Write-Host "   RESUMEN FINAL DE LIMPIEZA" -ForegroundColor Cyan
+    Write-Host (Get-AegisString 'cleaning.browser_summary_title') -ForegroundColor Cyan
     if ($totalFreedMB -gt 0) {
-        Write-Host "   Espacio Real Recuperado: $totalFreedMB MB" -ForegroundColor Green
+        Write-Host (Get-AegisString 'cleaning.browser_freed' $totalFreedMB) -ForegroundColor Green
         Write-Log -LogLevel ACTION -Message "BROWSER CLEAN: Limpieza masiva completada. Recuperados $totalFreedMB MB."
     } else {
-        Write-Host "   No se requeria limpieza." -ForegroundColor White
+        Write-Host (Get-AegisString 'cleaning.browser_nothing') -ForegroundColor White
     }
     Write-Host "-------------------------------------------------------" -ForegroundColor Cyan
     
-    Read-Host "Presiona Enter para volver..."
+    Read-Host (Get-AegisString 'common.press_enter_back')
 }

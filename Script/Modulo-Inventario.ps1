@@ -45,10 +45,10 @@ function Get-DetailedWindowsVersion {
         $winVerInfo = Get-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion" -ErrorAction SilentlyContinue
 
         # Definimos valores por defecto por si el registro falla
-        $baseProductName = "Windows (Desconocido)"
-        $friendlyEdition = "Edicion Desconocida"
-        $fullBuildString = "Build Desconocida"
-        $osArch = "Arquitectura Desconocida"
+        $baseProductName = Get-AegisString 'inventory.win_unknown'
+        $friendlyEdition = Get-AegisString 'inventory.edition_unknown'
+        $fullBuildString = Get-AegisString 'inventory.build_unknown'
+        $osArch = Get-AegisString 'inventory.arch_unknown'
 
         # Intentamos obtener arquitectura de forma rapida sin duplicar Get-ComputerInfo
         try {
@@ -94,19 +94,19 @@ function Get-DetailedWindowsVersion {
             }
         }
         
-        return "$baseProductName $friendlyEdition $osArch (Build: $fullBuildString)"
+        return (Get-AegisString 'inventory.win_version_fmt' $baseProductName $friendlyEdition $osArch $fullBuildString)
     }
     catch {
         # Fallback de emergencia en caso de error critico
-        Write-Warning "No se pudo detectar la version detallada de Windows. Usando informacion basica."
-        return "Windows Detectado (Error al leer version detallada)"
+        Write-Warning (Get-AegisString 'inventory.warn_win_version')
+        return (Get-AegisString 'inventory.win_version_fallback')
     }
 }
 
 # Un valor nulo significa que el controlador no proporcionó una medida.
 function Format-AegisVideoMemory {
     param($Bytes)
-    if ($null -eq $Bytes) { return 'No disponible' }
+    if ($null -eq $Bytes) { return (Get-AegisString 'inventory.not_available') }
     if ($Bytes -eq 0) { return '0 MiB' }
     if ($Bytes -lt 1GB) { return ('{0:0.##} MiB' -f ($Bytes / 1MB)) }
     return ('{0:0.##} GiB' -f ($Bytes / 1GB))
@@ -142,13 +142,13 @@ function Get-AegisDxDiagMemory {
         # Incluye adaptadores de renderizado de portátiles sin monitor conectado.
         foreach ($device in $xml.SelectNodes('/DxDiag/*/*[CardName]')) {
             $bytes = ConvertFrom-AegisDxDiagMemory $device.DedicatedMemory
-            $source = 'DxDiag (memoria dedicada)'
+            $source = Get-AegisString 'inventory.vram_src_dxdiag_ded'
             if ($null -eq $bytes) {
                 $display = ConvertFrom-AegisDxDiagMemory $device.DisplayMemory
                 $shared = ConvertFrom-AegisDxDiagMemory $device.SharedMemory
                 if ($null -eq $display -or $null -eq $shared -or $display -lt $shared) { continue }
                 $bytes = $display - $shared
-                $source = 'DxDiag (total menos compartida)'
+                $source = Get-AegisString 'inventory.vram_src_dxdiag_calc'
             }
             [PSCustomObject]@{
                 Name = ([string]$device.CardName).Trim()
@@ -194,7 +194,7 @@ function Get-AegisDriverVideoMemory {
             $value = [BitConverter]::ToUInt64($value, 0)
         } elseif ($key.GetValueKind($name) -ne [Microsoft.Win32.RegistryValueKind]::QWord) { return }
         if ($value -gt 0 -and $value -ne [uint32]::MaxValue -and $value -lt [int64]::MaxValue) {
-            [PSCustomObject]@{ Bytes=[uint64]$value; Source='Registro del adaptador (64 bits)' }
+            [PSCustomObject]@{ Bytes=[uint64]$value; Source=(Get-AegisString 'inventory.vram_src_registry') }
         }
     } catch { return }
 }
@@ -238,7 +238,7 @@ function Get-AegisVideoInventory {
             if ($candidates.Count -and @($candidates.Bytes | Sort-Object -Unique).Count -eq 1) { $reading = $candidates[0] }
         }
         $bytes = $reading.Bytes
-        $source = if ($reading) { $reading.Source } else { 'Sin lectura fiable' }
+        $source = if ($reading) { $reading.Source } else { Get-AegisString 'inventory.vram_src_unreliable' }
         $vramGB = $null
         if ($null -ne $bytes) { $vramGB = [math]::Round($bytes / 1GB, 2) }
         $vramDisplay = Format-AegisVideoMemory $bytes
@@ -259,11 +259,11 @@ function Get-AegisVideoInventory {
     [uint64]$subtotal = 0
     foreach ($row in $known) { $subtotal += $row.VRAM_Bytes }
     $total = $null
-    $display = 'No disponible'
+    $display = Get-AegisString 'inventory.not_available'
     if ($known.Count -gt 0) {
         $display = Format-AegisVideoMemory $subtotal
         if ($known.Count -eq $physicalRows.Count) { $total = $subtotal }
-        else { $display += " confirmados ($($known.Count) de $($physicalRows.Count) GPU físicas con lectura)" }
+        else { $display += (Get-AegisString 'inventory.vram_partial_suffix' $known.Count $physicalRows.Count) }
     }
     [PSCustomObject]@{ GPU=$rows; VRAMTotalBytes=$total; VRAMTotalDisplay=$display }
 }
@@ -327,23 +327,37 @@ namespace Aegis.Inventory {
 function Get-AegisAntivirusInventory {
     $products = @()
     $notice = ''
+    $queryFailed = $false
+    $noDataTxt = Get-AegisString 'inventory.no_data'
+    $unverifiedTxt = Get-AegisString 'inventory.av_state_unverified'
     try {
         $products = @(foreach ($av in (Get-AegisWscAntivirus)) {
-            $state = switch ($av.State) { 0 {'Activo'} 1 {'Desactivado'} 2 {'En pausa'} 3 {'Caducado'} default {'Sin verificar'} }
-            $signatures = switch ($av.Signatures) { 0 {'Desactualizadas'} 1 {'Al día'} default {'Sin dato'} }
-            [PSCustomObject]@{ DisplayName=$av.Name; Estado=$state; TiempoReal='Sin dato'; Firmas=$signatures; Fuente='Centro de seguridad de Windows' }
+            $state = switch ($av.State) {
+                0 { Get-AegisString 'inventory.av_state_active' }
+                1 { Get-AegisString 'inventory.av_state_disabled' }
+                2 { Get-AegisString 'inventory.av_state_paused' }
+                3 { Get-AegisString 'inventory.av_state_expired' }
+                default { $unverifiedTxt }
+            }
+            $signatures = switch ($av.Signatures) {
+                0 { Get-AegisString 'inventory.av_sig_outdated' }
+                1 { Get-AegisString 'inventory.av_sig_uptodate' }
+                default { $noDataTxt }
+            }
+            [PSCustomObject]@{ DisplayName=$av.Name; Estado=$state; TiempoReal=$noDataTxt; Firmas=$signatures; Fuente=(Get-AegisString 'inventory.av_src_wsc') }
         })
     } catch {
         try {
             $registered = @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction Stop)
             $products = @(foreach ($av in $registered) {
-                [PSCustomObject]@{ DisplayName=$av.displayName; Estado='Sin verificar'; TiempoReal='Sin dato'; Firmas='Sin dato'; Fuente='SecurityCenter2 (registro)' }
+                [PSCustomObject]@{ DisplayName=$av.displayName; Estado=$unverifiedTxt; TiempoReal=$noDataTxt; Firmas=$noDataTxt; Fuente=(Get-AegisString 'inventory.av_src_sc2') }
             })
         } catch {
-            $notice = 'No se pudo consultar la lista de antivirus registrados en Windows.'
+            $queryFailed = $true
+            $notice = Get-AegisString 'inventory.av_notice_query_err'
         }
     }
-    if (-not $notice -and -not $products.Count) { $notice = 'El Centro de seguridad de Windows no informa antivirus registrados.' }
+    if (-not $notice -and -not $products.Count) { $notice = Get-AegisString 'inventory.av_notice_none' }
 
     # Defender también puede estar presente en modo pasivo junto a otro producto.
     $mp = try { Get-MpComputerStatus -ErrorAction Stop } catch { $null }
@@ -355,25 +369,25 @@ function Get-AegisAntivirusInventory {
             $products = @($products | Where-Object { $_.DisplayName -notmatch $defenderNames }) + @($defender)
         }
         if (-not $defender) {
-            $defender = [PSCustomObject]@{ DisplayName='Microsoft Defender Antivirus'; Estado='Sin verificar'; TiempoReal='Sin dato'; Firmas='Sin dato'; Fuente='' }
+            $defender = [PSCustomObject]@{ DisplayName='Microsoft Defender Antivirus'; Estado=$unverifiedTxt; TiempoReal=$noDataTxt; Firmas=$noDataTxt; Fuente='' }
             $products += $defender
         }
         if ($defender.Fuente) { $defender.Fuente += ' / ' }
         $defender.Fuente += 'Microsoft Defender'
         $mode = ([string]$mp.AMRunningMode).Trim()
-        if ($mode -match 'passive|pasivo') { $defender.Estado = 'Modo pasivo' }
+        if ($mode -match 'passive|pasivo') { $defender.Estado = Get-AegisString 'inventory.av_state_passive' }
         elseif ($mode -match 'EDR') { $defender.Estado = $mode }
-        elseif ($mp.AntivirusEnabled -eq $false) { $defender.Estado = 'Desactivado' }
-        elseif ($mode -eq 'Normal' -or (-not $mode -and $mp.AntivirusEnabled -eq $true)) { $defender.Estado = 'Activo' }
+        elseif ($mp.AntivirusEnabled -eq $false) { $defender.Estado = Get-AegisString 'inventory.av_state_disabled' }
+        elseif ($mode -eq 'Normal' -or (-not $mode -and $mp.AntivirusEnabled -eq $true)) { $defender.Estado = Get-AegisString 'inventory.av_state_active' }
         elseif ($mode) { $defender.Estado = $mode }
         if ($null -ne $mp.RealTimeProtectionEnabled) {
-            $defender.TiempoReal = if ($mp.RealTimeProtectionEnabled) { 'Activada' } else { 'Desactivada' }
+            $defender.TiempoReal = if ($mp.RealTimeProtectionEnabled) { Get-AegisString 'inventory.av_rt_enabled' } else { Get-AegisString 'inventory.av_rt_disabled' }
         }
         if ($null -ne $mp.DefenderSignaturesOutOfDate) {
-            $defender.Firmas = if ($mp.DefenderSignaturesOutOfDate) { 'Desactualizadas' } else { 'Al día' }
+            $defender.Firmas = if ($mp.DefenderSignaturesOutOfDate) { Get-AegisString 'inventory.av_sig_outdated' } else { Get-AegisString 'inventory.av_sig_uptodate' }
         }
     }
-    [PSCustomObject]@{ Products=@($products | Sort-Object DisplayName, Estado, TiempoReal, Firmas -Unique); Notice=$notice }
+    [PSCustomObject]@{ Products=@($products | Sort-Object DisplayName, Estado, TiempoReal, Firmas -Unique); Notice=$notice; QueryFailed=$queryFailed }
 }
 
 # --- FUNCIoN AUXILIAR 1: Recopilador de Datos Exhaustivo ---
@@ -391,6 +405,7 @@ function Get-AegisServiceDetails {
     }
     $serial = try { (Get-CimInstance Win32_BIOS -ErrorAction Stop).SerialNumber } catch { $null }
     $deviceNote = ''
+    $devicesQueryFailed = $false
     $issues = @()
     try {
         $devices = @(Get-CimInstance Win32_PnPEntity -Filter 'ConfigManagerErrorCode <> 0' -ErrorAction Stop)
@@ -408,8 +423,8 @@ function Get-AegisServiceDetails {
                 [pscustomobject]@{ Nombre=$dev.Name; Codigo=$dev.ConfigManagerErrorCode; Controlador=$version; Instancia=$dev.DeviceID }
             }
         })
-        if (-not $issues.Count) { $deviceNote = 'Windows no informó dispositivos con error.' }
-    } catch { $deviceNote = 'No se pudo consultar el estado de los dispositivos.' }
+        if (-not $issues.Count) { $deviceNote = Get-AegisString 'inventory.dev_note_none' }
+    } catch { $devicesQueryFailed = $true; $deviceNote = Get-AegisString 'inventory.dev_note_error' }
 
     $batteries = @()
     $batteryNote = ''
@@ -429,11 +444,11 @@ function Get-AegisServiceDetails {
             $health = if ($design -and $full) { [math]::Round(100.0 * $full / $design, 1) }
             [pscustomobject]@{ Bateria=$bat.DeviceName; Diseno_mWh=$design; CargaCompleta_mWh=$full; Salud_pct=$health }
         })
-        if (-not $batteries.Count) { $batteryNote = 'Windows no informó baterías.' }
-    } catch { $batteryNote = 'Información de batería no disponible.' }
+        if (-not $batteries.Count) { $batteryNote = Get-AegisString 'inventory.bat_note_none' }
+    } catch { $batteryNote = Get-AegisString 'inventory.bat_note_unavail' }
     [pscustomobject]@{
         Fabricante=$make; Modelo=$model; Serie=$serial
-        Problemas=$issues; NotaDispositivos=$deviceNote; Baterias=$batteries; NotaBateria=$batteryNote
+        Problemas=$issues; NotaDispositivos=$deviceNote; DevicesQueryFailed=$devicesQueryFailed; Baterias=$batteries; NotaBateria=$batteryNote
     }
 }
 
@@ -441,25 +456,39 @@ function Get-AegisServiceDetails {
 function Get-AegisServiceRows {
     param($Data, [switch]$HideSerial)
     $detail = $Data.Service
+    $noData = Get-AegisString 'inventory.no_data'
+    $grpComputer = Get-AegisString 'inventory.grp_computer'
+    $grpDevices = Get-AegisString 'inventory.grp_devices'
+    $grpBattery = Get-AegisString 'inventory.grp_battery'
+    $conceptQuery = Get-AegisString 'inventory.concept_query'
+    $fieldLabels = @{
+        Fabricante = Get-AegisString 'inventory.row_label_manufacturer'
+        Modelo     = Get-AegisString 'inventory.row_label_model'
+        Serie      = Get-AegisString 'inventory.row_label_serial'
+    }
     foreach ($field in @('Fabricante','Modelo','Serie')) {
         if ($HideSerial -and $field -eq 'Serie') { continue }
         $value = $detail.$field
-        if (-not $value) { $value = 'Sin dato' }
-        [pscustomobject]@{Grupo='Equipo'; Concepto=$field; Detalle=$value}
+        if (-not $value) { $value = $noData }
+        [pscustomobject]@{Grupo=$grpComputer; Concepto=$fieldLabels[$field]; Detalle=$value}
     }
     foreach ($issue in $detail.Problemas) {
-        $version = if ($issue.Controlador) { $issue.Controlador } else { 'Sin dato' }
-        [pscustomobject]@{Grupo='Dispositivos'; Concepto=$issue.Nombre; Detalle="Código $($issue.Codigo) · Controlador: $version"}
+        $version = if ($issue.Controlador) { $issue.Controlador } else { $noData }
+        [pscustomobject]@{Grupo=$grpDevices; Concepto=$issue.Nombre; Detalle=(Get-AegisString 'inventory.dev_issue_detail' $issue.Codigo $version)}
     }
-    if ($detail.NotaDispositivos) { [pscustomobject]@{Grupo='Dispositivos';Concepto='Consulta';Detalle=$detail.NotaDispositivos} }
+    if ($detail.NotaDispositivos) { [pscustomobject]@{Grupo=$grpDevices;Concepto=$conceptQuery;Detalle=$detail.NotaDispositivos} }
     foreach ($bat in $detail.Baterias) {
-        $parts = foreach ($item in @(@('Diseño','Diseno_mWh','mWh'),@('Carga completa','CargaCompleta_mWh','mWh'),@('Salud estimada','Salud_pct','%'))) {
+        $parts = foreach ($item in @(
+            @((Get-AegisString 'inventory.bat_design'),'Diseno_mWh','mWh'),
+            @((Get-AegisString 'inventory.bat_full_charge'),'CargaCompleta_mWh','mWh'),
+            @((Get-AegisString 'inventory.bat_health'),'Salud_pct','%')
+        )) {
             $n = $bat.($item[1])
-            if ($null -ne $n) { "$($item[0]): $n $($item[2])" } else { "$($item[0]): sin dato" }
+            if ($null -ne $n) { Get-AegisString 'inventory.bat_metric_val' $item[0] $n $item[2] } else { Get-AegisString 'inventory.bat_metric_nodata' $item[0] }
         }
-        [pscustomobject]@{Grupo='Batería';Concepto=$bat.Bateria;Detalle=($parts -join ' · ')}
+        [pscustomobject]@{Grupo=$grpBattery;Concepto=$bat.Bateria;Detalle=($parts -join ' · ')}
     }
-    if ($detail.NotaBateria) { [pscustomobject]@{Grupo='Batería';Concepto='Consulta';Detalle=$detail.NotaBateria} }
+    if ($detail.NotaBateria) { [pscustomobject]@{Grupo=$grpBattery;Concepto=$conceptQuery;Detalle=$detail.NotaBateria} }
 }
 
 function ConvertTo-AegisServiceTable {
@@ -468,7 +497,10 @@ function ConvertTo-AegisServiceTable {
         $cells = foreach ($cell in @($row.Grupo,$row.Concepto,$row.Detalle)) { '<td>' + (ConvertTo-AegisHtmlSafe $cell) + '</td>' }
         '<tr>' + ($cells -join '') + '</tr>'
     }
-    '<table><thead><tr><th>Sección</th><th>Concepto</th><th>Resultado</th></tr></thead><tbody>' + ($lines -join '') + '</tbody></table>'
+    $hSec = ConvertTo-AegisHtmlSafe (Get-AegisString 'inventory.tbl_col_section')
+    $hItem = ConvertTo-AegisHtmlSafe (Get-AegisString 'inventory.tbl_col_item')
+    $hRes = ConvertTo-AegisHtmlSafe (Get-AegisString 'inventory.tbl_col_result')
+    "<table><thead><tr><th>$hSec</th><th>$hItem</th><th>$hRes</th></tr></thead><tbody>" + ($lines -join '') + '</tbody></table>'
 }
 
 function New-AegisServicePage {
@@ -476,8 +508,9 @@ function New-AegisServicePage {
     $safeTitle = ConvertTo-AegisHtmlSafe $Title
     $safeSubtitle = ConvertTo-AegisHtmlSafe $Subtitle
     $table = ConvertTo-AegisServiceTable $Rows
+    $htmlLang = ConvertTo-AegisHtmlSafe (Get-AegisString 'inventory.html_lang')
     @"
-<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<!DOCTYPE html><html lang="$htmlLang"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>$safeTitle</title><style>body{font:16px/1.5 system-ui,sans-serif;color:#193047;max-width:960px;margin:4vh auto;padding:0 1rem}header{border-bottom:4px solid #148093}h1{margin-bottom:0}table{width:100%;border-collapse:collapse;margin:1.5rem 0}th,td{text-align:left;vertical-align:top;padding:.6rem;border-bottom:1px solid #bdcdd5;overflow-wrap:anywhere}th{background:#e4f2f4}tr{break-inside:avoid}</style></head>
 <body><header><p>Aegis Phoenix Suite</p><h1>$safeTitle</h1><p>$safeSubtitle</p></header>$table</body></html>
 "@
@@ -485,20 +518,32 @@ function New-AegisServicePage {
 
 function New-AegisClientPage {
     param($Data,$Reveal)
+    $grpSystem = Get-AegisString 'inventory.grp_system'
+    $grpGraphics = Get-AegisString 'inventory.grp_graphics'
+    $grpStorage = Get-AegisString 'inventory.grp_storage'
+    $grpAntivirus = Get-AegisString 'inventory.grp_antivirus'
+    $grpUsers = Get-AegisString 'inventory.grp_users'
+    $grpNetwork = Get-AegisString 'inventory.grp_network'
+    $conceptQuery = Get-AegisString 'inventory.concept_query'
+    $conceptLocal = Get-AegisString 'inventory.concept_local_account'
     $rows = @(
         Get-AegisServiceRows $Data -HideSerial:('Serie' -notin $Reveal)
         foreach ($key in @('WindowsVersion','Procesador','MemoriaTotalGB')) {
-            $label = @{WindowsVersion='Windows';Procesador='Procesador';MemoriaTotalGB='RAM instalada (GiB)'}[$key]
-            [pscustomobject]@{Grupo='Sistema';Concepto=$label;Detalle=$Data.System.$key}
+            $label = @{
+                WindowsVersion = 'Windows'
+                Procesador     = Get-AegisString 'inventory.label_processor'
+                MemoriaTotalGB = Get-AegisString 'inventory.label_ram_installed_gib'
+            }[$key]
+            [pscustomobject]@{Grupo=$grpSystem;Concepto=$label;Detalle=$Data.System.$key}
         }
-        foreach ($gpu in $Data.Hardware.GPU) { [pscustomobject]@{Grupo='Gráficos';Concepto=$gpu.Name;Detalle=$gpu.VRAM_Display} }
-        foreach ($disk in $Data.PhysicalDisks) { [pscustomobject]@{Grupo='Almacenamiento';Concepto=$disk.FriendlyName;Detalle=$disk.HealthStatus} }
-        foreach ($av in $Data.Security.Antivirus) { [pscustomobject]@{Grupo='Antivirus';Concepto=$av.DisplayName;Detalle=$av.Estado} }
-        if ($Data.Security.AntivirusNotice) { [pscustomobject]@{Grupo='Antivirus';Concepto='Consulta';Detalle=$Data.Security.AntivirusNotice} }
-        if ('Usuarios' -in $Reveal) { foreach ($u in $Data.LocalUsers) { [pscustomobject]@{Grupo='Usuarios';Concepto='Cuenta local';Detalle=$u.Name} } }
-        if ('MAC' -in $Reveal) { foreach ($net in $Data.Network) { [pscustomobject]@{Grupo='Red';Concepto=$net.Name;Detalle=$net.MacAddress} } }
+        foreach ($gpu in $Data.Hardware.GPU) { [pscustomobject]@{Grupo=$grpGraphics;Concepto=$gpu.Name;Detalle=$gpu.VRAM_Display} }
+        foreach ($disk in $Data.PhysicalDisks) { [pscustomobject]@{Grupo=$grpStorage;Concepto=$disk.FriendlyName;Detalle=$disk.HealthStatus} }
+        foreach ($av in $Data.Security.Antivirus) { [pscustomobject]@{Grupo=$grpAntivirus;Concepto=$av.DisplayName;Detalle=$av.Estado} }
+        if ($Data.Security.AntivirusNotice) { [pscustomobject]@{Grupo=$grpAntivirus;Concepto=$conceptQuery;Detalle=$Data.Security.AntivirusNotice} }
+        if ('Usuarios' -in $Reveal) { foreach ($u in $Data.LocalUsers) { [pscustomobject]@{Grupo=$grpUsers;Concepto=$conceptLocal;Detalle=$u.Name} } }
+        if ('MAC' -in $Reveal) { foreach ($net in $Data.Network) { [pscustomobject]@{Grupo=$grpNetwork;Concepto=$net.Name;Detalle=$net.MacAddress} } }
     )
-    New-AegisServicePage 'Resumen del equipo para el cliente' $Data.ReportDate $rows
+    New-AegisServicePage (Get-AegisString 'inventory.client_page_title') $Data.ReportDate $rows
 }
 
 function New-AegisServiceSnapshot {
@@ -507,7 +552,7 @@ function New-AegisServiceSnapshot {
     if ($machine -notmatch '^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$' -or $machine -match '^(?:[0-]+|[f-]+)$') {
         $machine = [string]$Data.System.Hostname
     }
-    if (-not $machine) { throw 'No se pudo identificar el equipo para la comparación.' }
+    if (-not $machine) { throw (Get-AegisString 'inventory.err_machine_id') }
     $groups = [ordered]@{
         RAM=@("Total: $($Data.System.MemoriaTotalGB) GiB")
         Discos=@(); Controladores=@(); Aplicaciones=@(); Antivirus=@(); Dispositivos=@()
@@ -516,7 +561,7 @@ function New-AegisServiceSnapshot {
     if (-not ($Data.System.MemoriaTotalGB -as [double])) { $unknown += 'RAM' }
     foreach ($r in $Data.RAMDetails) { $groups.RAM += "$($r.DeviceLocator): $($r.Capacity / 1GB) GiB · $($r.PartNumber) · $($r.Speed) MHz" }
     $groups.Discos = @(foreach ($d in $Data.PhysicalDisks) {
-        $capacity = if ($d.SizeBytes -gt 0) { "$([math]::Round($d.SizeBytes / 1GB, 1)) GiB" } else { 'Capacidad sin dato' }
+        $capacity = if ($d.SizeBytes -gt 0) { "$([math]::Round($d.SizeBytes / 1GB, 1)) GiB" } else { Get-AegisString 'inventory.capacity_no_data' }
         "$($d.FriendlyName) · $capacity · $($d.SerialNumber) · $($d.HealthStatus)"
     })
     if (-not $groups.Discos.Count) { $unknown += 'Discos' }
@@ -528,45 +573,54 @@ function New-AegisServiceSnapshot {
     } catch { $unknown += 'Controladores' }
     $groups.Aplicaciones = @(foreach ($app in $Data.Software) { "$($app.DisplayName) · $($app.Publisher) · $($app.DisplayVersion)" })
     if (-not $groups.Aplicaciones.Count) { $unknown += 'Aplicaciones' }
-    $groups.Antivirus = @(foreach ($av in $Data.Security.Antivirus) { "$($av.DisplayName) · $($av.Estado) · Tiempo real: $($av.TiempoReal) · Firmas: $($av.Firmas)" })
-    if ($Data.Security.AntivirusNotice -match 'No se pudo') { $unknown += 'Antivirus' }
-    $groups.Dispositivos = @(foreach ($dev in $Data.Service.Problemas) { "$($dev.Nombre) · $($dev.Instancia) · Código $($dev.Codigo)" })
-    if ($Data.Service.NotaDispositivos -match 'No se pudo') { $unknown += 'Dispositivos' }
+    $groups.Antivirus = @(foreach ($av in $Data.Security.Antivirus) { Get-AegisString 'inventory.snap_av_fmt' $av.DisplayName $av.Estado $av.TiempoReal $av.Firmas })
+    if ($Data.Security.AntivirusQueryFailed -or ($Data.Security.AntivirusNotice -match 'No se pudo|Could not')) { $unknown += 'Antivirus' }
+    $groups.Dispositivos = @(foreach ($dev in $Data.Service.Problemas) { Get-AegisString 'inventory.snap_dev_fmt' $dev.Nombre $dev.Instancia $dev.Codigo })
+    if ($Data.Service.DevicesQueryFailed -or ($Data.Service.NotaDispositivos -match 'No se pudo|Could not')) { $unknown += 'Dispositivos' }
     [pscustomobject]@{Version=1;Equipo=$machine;Fecha=$Data.ReportDate;Grupos=[pscustomobject]$groups;Incompletos=$unknown}
 }
 
 function Compare-AegisServiceSnapshot {
     param($Before,$After)
-    if ($Before.Version -ne 1 -or -not $Before.Fecha -or $Before.Equipo -ne $After.Equipo) { throw 'La captura es incompatible o pertenece a otro equipo.' }
+    if ($Before.Version -ne 1 -or -not $Before.Fecha -or $Before.Equipo -ne $After.Equipo) { throw (Get-AegisString 'inventory.err_snapshot_incompatible') }
+    $groupLabels = @{
+        RAM           = Get-AegisString 'inventory.grp_ram'
+        Discos        = Get-AegisString 'inventory.grp_disks'
+        Controladores = Get-AegisString 'inventory.grp_drivers'
+        Aplicaciones  = Get-AegisString 'inventory.grp_apps'
+        Antivirus     = Get-AegisString 'inventory.grp_antivirus'
+        Dispositivos  = Get-AegisString 'inventory.grp_devices'
+    }
     foreach ($field in $After.Grupos.PSObject.Properties.Name) {
-        if (-not $Before.Grupos.PSObject.Properties[$field]) { throw "La captura carece de la sección $field." }
+        if (-not $Before.Grupos.PSObject.Properties[$field]) { throw (Get-AegisString 'inventory.err_snapshot_missing_section' $field) }
+        $displayGroup = if ($groupLabels.ContainsKey($field)) { $groupLabels[$field] } else { $field }
         if ($field -in $Before.Incompletos -or $field -in $After.Incompletos) {
-            [pscustomobject]@{Grupo=$field;Concepto='Sin comparación';Detalle='Faltan datos en alguna de las capturas.'}
+            [pscustomobject]@{Grupo=$displayGroup;Concepto=(Get-AegisString 'inventory.cmp_no_compare');Detalle=(Get-AegisString 'inventory.cmp_missing_data')}
             continue
         }
         $old = [string[]]@($Before.Grupos.$field)
         $new = [string[]]@($After.Grupos.$field)
         $diff = @(Compare-Object -ReferenceObject $old -DifferenceObject $new)
         if (-not $diff.Count) {
-            [pscustomobject]@{Grupo=$field;Concepto='Sin cambios';Detalle='Coinciden las dos capturas.'}
+            [pscustomobject]@{Grupo=$displayGroup;Concepto=(Get-AegisString 'inventory.cmp_no_changes');Detalle=(Get-AegisString 'inventory.cmp_match')}
         }
         foreach ($change in $diff) {
-            $label = if ($change.SideIndicator -eq '<=') { 'Antes' } else { 'Después' }
-            [pscustomobject]@{Grupo=$field;Concepto=$label;Detalle=$change.InputObject}
+            $label = if ($change.SideIndicator -eq '<=') { Get-AegisString 'inventory.cmp_before' } else { Get-AegisString 'inventory.cmp_after' }
+            [pscustomobject]@{Grupo=$displayGroup;Concepto=$label;Detalle=$change.InputObject}
         }
     }
 }
 
 function Get-SystemInventoryData {
-    Write-Host "`n[+] Recopilando informacion exhaustiva del sistema. Esto puede tardar un momento..." -ForegroundColor Yellow
+    Write-Host (Get-AegisString 'inventory.collecting_data') -ForegroundColor Yellow
     
     # -- Sistema y Rendimiento --
     $osInfo = try { Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop } catch {
-        Write-Warning "No se pudo leer Win32_OperatingSystem: $($_.Exception.Message)"
+        Write-Warning (Get-AegisString 'inventory.warn_read_os' $_.Exception.Message)
         [PSCustomObject]@{ LastBootUpTime = Get-Date; TotalVisibleMemorySize = 0; FreePhysicalMemory = 0 }
     }
     $csInfo = try { Get-ComputerInfo -ErrorAction Stop } catch {
-        Write-Warning "No se pudo leer Get-ComputerInfo: $($_.Exception.Message)"
+        Write-Warning (Get-AegisString 'inventory.warn_read_compinfo' $_.Exception.Message)
         [PSCustomObject]@{
             CsName = $env:COMPUTERNAME
             CsProcessors = @([PSCustomObject]@{ Name = $env:PROCESSOR_IDENTIFIER })
@@ -574,13 +628,15 @@ function Get-SystemInventoryData {
         }
     }
     $uptime = (Get-Date) - $osInfo.LastBootUpTime
-    $physicalCores = try { (Get-CimInstance -ClassName Win32_Processor -ErrorAction Stop | Measure-Object -Property NumberOfCores -Sum).Sum } catch { "No disponible" }
+    $notAvailableTxt = Get-AegisString 'inventory.not_available'
+    $unknownTxt = Get-AegisString 'inventory.unknown'
+    $physicalCores = try { (Get-CimInstance -ClassName Win32_Processor -ErrorAction Stop | Measure-Object -Property NumberOfCores -Sum).Sum } catch { $notAvailableTxt }
     
     # --- NUEVO: Calculo de RAM Maxima Soportada ---
     $maxRamInfo = try { Get-CimInstance -ClassName Win32_PhysicalMemoryArray -ErrorAction Stop | Measure-Object -Property MaxCapacity -Sum } catch { $null }
     $maxRamGB = if ($maxRamInfo.Sum -gt 0) { 
         [math]::Round($maxRamInfo.Sum / 1024 / 1024, 0) # Convertir KB a GB
-    } else { "Desconocido" }
+    } else { $unknownTxt }
     # ---------------------------------------------
 
     # Windows PowerShell 5.1 no acepta un bloque try/catch directamente como
@@ -589,21 +645,21 @@ function Get-SystemInventoryData {
     $memoriaTotalGB = try {
         [math]::Round((Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop).TotalPhysicalMemory / 1GB, 2)
     } catch {
-        "No disponible"
+        $notAvailableTxt
     }
 
     $memoriaEnUsoPorc = if ($osInfo.TotalVisibleMemorySize -gt 0) {
         [math]::Round((($osInfo.TotalVisibleMemorySize - $osInfo.FreePhysicalMemory) / $osInfo.TotalVisibleMemorySize) * 100, 2)
-    } else { "No disponible" }
+    } else { $notAvailableTxt }
     $systemData = @{
         WindowsVersion = Get-DetailedWindowsVersion
         Hostname = $csInfo.CsName
         Procesador = ($csInfo.CsProcessors | Select-Object -First 1).Name
-        Nucleos = "$physicalCores fisicos. $($csInfo.CsNumberOfLogicalProcessors) logicos."
+        Nucleos = Get-AegisString 'inventory.cores_fmt' $physicalCores $csInfo.CsNumberOfLogicalProcessors
         MemoriaTotalGB = $memoriaTotalGB
         MemoriaMaxGB   = $maxRamGB  # <--- Agregado aqui
         MemoriaEnUsoPorc = $memoriaEnUsoPorc
-        Uptime = "$($uptime.Days) dias, $($uptime.Hours) horas, $($uptime.Minutes) minutos"
+        Uptime = Get-AegisString 'inventory.uptime_fmt' $uptime.Days $uptime.Hours $uptime.Minutes
     }
 
     $video = Get-AegisVideoInventory
@@ -616,7 +672,7 @@ function Get-SystemInventoryData {
     }
     $biosInfo = try {
         $biosVersion = (Get-CimInstance -ClassName Win32_BIOS -ErrorAction Stop).SMBIOSBIOSVersion
-        $firmwareType = 'Desconocido'
+        $firmwareType = $unknownTxt
         if (-not [string]::IsNullOrWhiteSpace($env:firmware_type)) {
             $firmwareType = $env:firmware_type
         } else {
@@ -631,9 +687,9 @@ function Get-SystemInventoryData {
                 $firmwareType = 'Legacy'
             }
         }
-        "Ver. $biosVersion Tipo de Arranque ($firmwareType)"
+        Get-AegisString 'inventory.bios_fmt' $biosVersion $firmwareType
     } catch {
-        "No disponible"
+        $notAvailableTxt
     }
 
     # -- Asignacion final al objeto de Hardware --
@@ -656,17 +712,18 @@ function Get-SystemInventoryData {
         $sysDrive = if ([string]::IsNullOrWhiteSpace($env:SystemDrive)) { 'C:' } else { $env:SystemDrive }
         $vol = Get-BitLockerVolume -MountPoint $sysDrive -ErrorAction Stop
         if ($vol.ProtectionStatus -eq 'On') {
-            "Activado (Proteccion: $($vol.ProtectionStatus))"
+            Get-AegisString 'inventory.bitlocker_on' $vol.ProtectionStatus
         } else {
-            "Inactivo (Proteccion: $($vol.ProtectionStatus))"
+            Get-AegisString 'inventory.bitlocker_off' $vol.ProtectionStatus
         }
     } catch {
-        "No Disponible"
+        $notAvailableTxt
     }
 
     $securityData = @{
         Antivirus = $avInventory.Products
         AntivirusNotice = $avInventory.Notice
+        AntivirusQueryFailed = $avInventory.QueryFailed
         Firewall  = $firewallInfo
         BitLocker = $bitLockerInfo
     }    
@@ -679,7 +736,7 @@ function Get-SystemInventoryData {
             TamanoTotalGB = [math]::Round($_.Size / 1GB, 2); EspacioLibreGB = [math]::Round($_.FreeSpace / 1GB, 2)
             UsoPorc = $usoPorc
         }
-    }) } catch { Write-Warning "No se pudieron leer discos logicos: $($_.Exception.Message)"; @() }
+    }) } catch { Write-Warning (Get-AegisString 'inventory.warn_read_disks' $_.Exception.Message); @() }
     $networkData = try { @(Get-NetAdapter -ErrorAction Stop | Select-Object Name, ifIndex, InterfaceDescription, Status, MacAddress, LinkSpeed) } catch { @() }
 
     # -- OS Config y Procesos --
@@ -736,15 +793,15 @@ function Get-SystemInventoryData {
     $physicalDiskData = try { @(Get-PhysicalDisk -ErrorAction Stop | ForEach-Object {
         $physicalDisk = $_
         $healthText = switch ($physicalDisk.HealthStatus) {
-            'Healthy'   { 'Saludable' }
-            'Warning'   { 'Advertencia' }
-            'Unhealthy' { 'No saludable' }
+            'Healthy'   { Get-AegisString 'inventory.disk_health_healthy' }
+            'Warning'   { Get-AegisString 'inventory.disk_health_warning' }
+            'Unhealthy' { Get-AegisString 'inventory.disk_health_unhealthy' }
             default     { [string]$physicalDisk.HealthStatus }
         }
         $reliability = try { Get-StorageReliabilityCounter -PhysicalDisk $physicalDisk -ErrorAction Stop } catch { $null }
         [PSCustomObject]@{
             FriendlyName=$physicalDisk.FriendlyName; MediaType=$physicalDisk.MediaType; SerialNumber=$physicalDisk.SerialNumber; SizeBytes=$physicalDisk.Size
-            HealthStatus=$healthText; OperationalStatus=($physicalDisk.OperationalStatus -join ', ')
+            HealthStatus=$healthText; HealthRaw=[string]$physicalDisk.HealthStatus; OperationalStatus=($physicalDisk.OperationalStatus -join ', ')
             Temperature=$(if ($reliability) { $reliability.Temperature } else { $null })
             Wear=$(if ($reliability) { $reliability.Wear } else { $null })
             PowerOnHours=$(if ($reliability) { $reliability.PowerOnHours } else { $null })
@@ -752,7 +809,7 @@ function Get-SystemInventoryData {
             WriteErrorsTotal=$(if ($reliability) { $reliability.WriteErrorsTotal } else { $null })
             HealthSource=$(if ($reliability) { 'Storage Reliability Counter' } else { 'Storage HealthStatus' })
         }
-    }) } catch { Write-Warning "No se pudo leer la salud de discos fisicos: $($_.Exception.Message)"; @() }
+    }) } catch { Write-Warning (Get-AegisString 'inventory.warn_read_phys_disks' $_.Exception.Message); @() }
 
     # -- Detalles RAM, Usuarios, Puertos --
     $ramDetails = try { @(Get-CimInstance -ClassName Win32_PhysicalMemory -ErrorAction Stop | Select-Object DeviceLocator, Manufacturer, PartNumber, SerialNumber, Capacity, Speed) } catch { @() }
@@ -761,7 +818,7 @@ function Get-SystemInventoryData {
         $adminGroup = Get-LocalGroup -SID ([System.Security.Principal.SecurityIdentifier]'S-1-5-32-544') -ErrorAction Stop
         @(Get-LocalGroupMember -Group $adminGroup.Name -ErrorAction Stop | Select-Object Name, PrincipalSource)
     } catch {
-        Write-Warning "No se pudieron consultar los administradores locales: $($_.Exception.Message)"
+        Write-Warning (Get-AegisString 'inventory.warn_read_admins' $_.Exception.Message)
         @()
     }
     $listeningPorts = try {
@@ -771,9 +828,9 @@ function Get-SystemInventoryData {
             $process = $processesById[[int]$_.OwningProcess]
             [PSCustomObject]@{
                 LocalAddress=$_.LocalAddress; LocalPort=$_.LocalPort; OwningProcess=$_.OwningProcess
-                ProcessName=$(if ($process) { $process.Name } else { 'No disponible' })
+                ProcessName=$(if ($process) { $process.Name } else { $notAvailableTxt })
                 ProcessPath=$(if ($process) { $process.ExecutablePath } else { $null })
-                Scope=$(if ($_.LocalAddress -in @('127.0.0.1','::1')) { 'Solo equipo local' } else { 'Red' })
+                Scope=$(if ($_.LocalAddress -in @('127.0.0.1','::1')) { Get-AegisString 'inventory.port_scope_local' } else { Get-AegisString 'inventory.port_scope_network' })
             }
         } | Sort-Object LocalPort)
     } catch { @() }
@@ -783,7 +840,7 @@ function Get-SystemInventoryData {
     } elseif ($powerPlanResult.Succeeded) {
         $powerPlanResult.StdOut.Trim()
     } else {
-        "No disponible"
+        $notAvailableTxt
     }
 
     $serviceDetails = Get-AegisServiceDetails $csInfo
@@ -808,12 +865,16 @@ function Build-FullInventoryHtmlReport {
     param ([Parameter(Mandatory=$true)] $InventoryData)
 
     $E = { param($Value) ConvertTo-AegisHtmlSafe -Value $Value }
+    $htmlTitle = & $E (Get-AegisString 'inventory.html_title')
+    $htmlLang  = & $E (Get-AegisString 'inventory.html_lang')
+    $notAvail  = Get-AegisString 'inventory.not_available'
+    $ndTxt     = Get-AegisString 'inventory.nd'
 
     # --- Paleta de colores y CSS rediseñados ---
     $head = @"
 <head>
     <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Reporte de Inventario - Aegis Phoenix Suite</title>
+    <title>$htmlTitle</title>
     <style>
         :root { 
             --bg-color: #f4f7f9;
@@ -884,22 +945,22 @@ function Build-FullInventoryHtmlReport {
     $body = "<body>"
 	$body += @"
     <div class="navbar">
-        <a href="#sistema">Sistema</a>
-        <a href="#hardware">Hardware</a>
-        <a href="#ram">RAM</a>
-        <a href="#usuarios">Usuarios</a>
-        <a href="#energia">Energia</a>
-        <a href="#puertos">Puertos</a>
-        <a href="#seguridad">Seguridad</a>
-        <a href="#discos">Discos</a>
-        <a href="#salud-discos">Salud Discos</a>
-        <a href="#procesos">Procesos</a>
-        <a href="#updates">Updates</a>
-        <a href="#software">Software</a>
+        <a href="#sistema">$(& $E (Get-AegisString 'inventory.nav_system'))</a>
+        <a href="#hardware">$(& $E (Get-AegisString 'inventory.nav_hardware'))</a>
+        <a href="#ram">$(& $E (Get-AegisString 'inventory.nav_ram'))</a>
+        <a href="#usuarios">$(& $E (Get-AegisString 'inventory.nav_users'))</a>
+        <a href="#energia">$(& $E (Get-AegisString 'inventory.nav_power'))</a>
+        <a href="#puertos">$(& $E (Get-AegisString 'inventory.nav_ports'))</a>
+        <a href="#seguridad">$(& $E (Get-AegisString 'inventory.nav_security'))</a>
+        <a href="#discos">$(& $E (Get-AegisString 'inventory.nav_disks'))</a>
+        <a href="#salud-discos">$(& $E (Get-AegisString 'inventory.nav_disk_health'))</a>
+        <a href="#procesos">$(& $E (Get-AegisString 'inventory.nav_processes'))</a>
+        <a href="#updates">$(& $E (Get-AegisString 'inventory.nav_updates'))</a>
+        <a href="#software">$(& $E (Get-AegisString 'inventory.nav_software'))</a>
     </div>
 "@
-    $body += "<div class='header'><h1>Aegis Phoenix Suite - Reporte de Inventario</h1>"
-    $body += "<p class='timestamp'>Generado el: $(& $E $InventoryData.ReportDate) para el equipo $(& $E $InventoryData.System.Hostname)</p></div>"
+    $body += "<div class='header'><h1>$(& $E (Get-AegisString 'inventory.html_h1'))</h1>"
+    $body += "<p class='timestamp'>$(& $E (Get-AegisString 'inventory.html_generated' $InventoryData.ReportDate $InventoryData.System.Hostname))</p></div>"
 
     # Funcion interna para generar barras de progreso de forma segura ante valores no numericos
     function Get-ProgressBarHtml($value) {
@@ -915,112 +976,115 @@ function Build-FullInventoryHtmlReport {
 
     # -- Secciones --
     $serviceTable = ConvertTo-AegisServiceTable @(Get-AegisServiceRows $InventoryData)
-    $body += "<section class='section'><h2>Ficha del equipo y diagnóstico</h2>$serviceTable</section>"
+    $body += "<section class='section'><h2>$(& $E (Get-AegisString 'inventory.sec_summary'))</h2>$serviceTable</section>"
 
-    $body += "<div class='section' id='sistema'><h2>Sistema Operativo y CPU</h2><div class='grid-container'>"
-    $body += "<div><span class='info-label'>Sistema:</span> $(& $E $InventoryData.System.WindowsVersion)</div>"
-    $body += "<div><span class='info-label'>Procesador:</span> $(& $E $InventoryData.System.Procesador)</div>"
-    $body += "<div><span class='info-label'>Nucleos:</span> $(& $E $InventoryData.System.Nucleos)</div>"
-    $body += "<div><span class='info-label'>Tiempo de Actividad:</span> $(& $E $InventoryData.System.Uptime)</div>"
-    $ramUsageText = if ($InventoryData.System.MemoriaEnUsoPorc -is [ValueType]) { "$($InventoryData.System.MemoriaEnUsoPorc)% Usado" } else { "$($InventoryData.System.MemoriaEnUsoPorc)" }
-    $body += "<div><span class='info-label'>Memoria RAM Instalada:</span> $(& $E $InventoryData.System.MemoriaTotalGB) GB ($(& $E $ramUsageText))" + (Get-ProgressBarHtml($InventoryData.System.MemoriaEnUsoPorc)) + "</div>"
-	$body += "<div><span class='info-label'>Capacidad Maxima Soportada (segun BIOS):</span> <strong>$(& $E $InventoryData.System.MemoriaMaxGB) GB</strong></div>"
+    $body += "<div class='section' id='sistema'><h2>$(& $E (Get-AegisString 'inventory.sec_os_cpu'))</h2><div class='grid-container'>"
+    $body += "<div><span class='info-label'>$(& $E (Get-AegisString 'inventory.lbl_system'))</span> $(& $E $InventoryData.System.WindowsVersion)</div>"
+    $body += "<div><span class='info-label'>$(& $E (Get-AegisString 'inventory.lbl_processor'))</span> $(& $E $InventoryData.System.Procesador)</div>"
+    $body += "<div><span class='info-label'>$(& $E (Get-AegisString 'inventory.lbl_cores'))</span> $(& $E $InventoryData.System.Nucleos)</div>"
+    $body += "<div><span class='info-label'>$(& $E (Get-AegisString 'inventory.lbl_uptime'))</span> $(& $E $InventoryData.System.Uptime)</div>"
+    $ramUsageText = if ($InventoryData.System.MemoriaEnUsoPorc -is [ValueType]) { Get-AegisString 'inventory.ram_used_pct' $InventoryData.System.MemoriaEnUsoPorc } else { "$($InventoryData.System.MemoriaEnUsoPorc)" }
+    $body += "<div><span class='info-label'>$(& $E (Get-AegisString 'inventory.lbl_ram_installed'))</span> $(& $E $InventoryData.System.MemoriaTotalGB) GB ($(& $E $ramUsageText))" + (Get-ProgressBarHtml($InventoryData.System.MemoriaEnUsoPorc)) + "</div>"
+	$body += "<div><span class='info-label'>$(& $E (Get-AegisString 'inventory.lbl_ram_max'))</span> <strong>$(& $E $InventoryData.System.MemoriaMaxGB) GB</strong></div>"
     $body += "</div></div>"
 
     $firstBoard = @($InventoryData.Hardware.PlacaBase) | Select-Object -First 1
-    $boardText = if ($firstBoard) { ("$($firstBoard.Manufacturer) $($firstBoard.Product)").Trim() } else { "No disponible" }
-    $body += "<div class='section' id='hardware'><h2>Hardware Detallado</h2><div class='grid-container'>"
-    $body += "<div><span class='info-label'>Placa Base:</span> $(& $E $boardText)</div>"
-    $body += "<div><span class='info-label'>BIOS:</span> $(& $E $InventoryData.Hardware.BIOS)</div>"
-    $body += "<div><span class='info-label'>VRAM dedicada (suma de GPU físicas):</span> <strong>$(& $E $InventoryData.Hardware.VRAMTotalDisplay)</strong></div>"
+    $boardText = if ($firstBoard) { ("$($firstBoard.Manufacturer) $($firstBoard.Product)").Trim() } else { $notAvail }
+    $body += "<div class='section' id='hardware'><h2>$(& $E (Get-AegisString 'inventory.sec_hardware'))</h2><div class='grid-container'>"
+    $body += "<div><span class='info-label'>$(& $E (Get-AegisString 'inventory.lbl_motherboard'))</span> $(& $E $boardText)</div>"
+    $body += "<div><span class='info-label'>$(& $E (Get-AegisString 'inventory.lbl_bios'))</span> $(& $E $InventoryData.Hardware.BIOS)</div>"
+    $body += "<div><span class='info-label'>$(& $E (Get-AegisString 'inventory.lbl_vram_total'))</span> <strong>$(& $E $InventoryData.Hardware.VRAMTotalDisplay)</strong></div>"
+    $vramDedInline = & $E (Get-AegisString 'inventory.lbl_vram_dedicated_inline')
     foreach ($gpu in $InventoryData.Hardware.GPU) {
-        $gpuLabel = if ($gpu.IsPhysicalAdapter) { 'GPU' } else { 'GPU virtual (excluida de la suma)' }
-        $body += "<div><span class='info-label'>${gpuLabel}:</span> $(& $E $gpu.Name) — VRAM dedicada: $(& $E $gpu.VRAM_Display) · $(& $E $gpu.VRAM_Source)</div>"
-        $body += "<div><span class='info-label'>Driver de Video:</span> $(& $E $gpu.DriverVersion)</div>"
+        $gpuLabel = if ($gpu.IsPhysicalAdapter) { Get-AegisString 'inventory.gpu_physical' } else { Get-AegisString 'inventory.gpu_virtual' }
+        $body += "<div><span class='info-label'>$(& $E $gpuLabel):</span> $(& $E $gpu.Name) — $vramDedInline $(& $E $gpu.VRAM_Display) · $(& $E $gpu.VRAM_Source)</div>"
+        $body += "<div><span class='info-label'>$(& $E (Get-AegisString 'inventory.lbl_video_driver'))</span> $(& $E $gpu.DriverVersion)</div>"
     }
     $body += "</div></div>"
 
     # --- MODULOS DE RAM ---
-    $body += "<div class='section' id='ram'><h2>Modulos de Memoria RAM</h2><table id='ramTable'><thead><tr><th>Ranura (Slot)</th><th>Fabricante</th><th>No. de Parte</th><th>No. de Serie</th><th>Capacidad (GB)</th><th>Velocidad (MHz)</th></tr></thead><tbody>"
+    $body += "<div class='section' id='ram'><h2>$(& $E (Get-AegisString 'inventory.sec_ram'))</h2><table id='ramTable'><thead><tr><th>$(& $E (Get-AegisString 'inventory.col_slot'))</th><th>$(& $E (Get-AegisString 'inventory.col_manufacturer'))</th><th>$(& $E (Get-AegisString 'inventory.col_part_no'))</th><th>$(& $E (Get-AegisString 'inventory.col_serial_no'))</th><th>$(& $E (Get-AegisString 'inventory.col_capacity_gb'))</th><th>$(& $E (Get-AegisString 'inventory.col_speed_mhz'))</th></tr></thead><tbody>"
         foreach ($ram in $InventoryData.RAMDetails) {
     $body += "<tr><td>$(& $E $ram.DeviceLocator)</td><td>$(& $E $ram.Manufacturer)</td><td>$(& $E $ram.PartNumber)</td><td>$(& $E $ram.SerialNumber)</td><td>$([math]::Round($ram.Capacity / 1GB, 2))</td><td>$(& $E $ram.Speed)</td></tr>"
     }
     $body += "</tbody></table></div>"
 
     # --- CUENTAS DE USUARIO Y ADMINS ---
-    $body += "<div class='section' id='usuarios'><h2>Cuentas de Usuario y Administradores</h2><div class='grid-container'>"
-    $body += "<div><h3>Cuentas Locales</h3><div class='search-box'><input type='text' id='userSearch' onkeyup=`"searchTable('userSearch', 'userTable')`" placeholder='Buscar usuario...'></div><table id='userTable'><thead><tr><th>Nombre</th><th>Habilitado</th><th>Ultimo Inicio de Sesion</th></tr></thead><tbody>"
+    $body += "<div class='section' id='usuarios'><h2>$(& $E (Get-AegisString 'inventory.sec_users'))</h2><div class='grid-container'>"
+    $body += "<div><h3>$(& $E (Get-AegisString 'inventory.sub_local_users'))</h3><div class='search-box'><input type='text' id='userSearch' onkeyup=`"searchTable('userSearch', 'userTable')`" placeholder='$(& $E (Get-AegisString 'inventory.ph_search_user'))'></div><table id='userTable'><thead><tr><th>$(& $E (Get-AegisString 'inventory.col_name'))</th><th>$(& $E (Get-AegisString 'inventory.col_enabled'))</th><th>$(& $E (Get-AegisString 'inventory.col_last_logon'))</th></tr></thead><tbody>"
         foreach($user in $InventoryData.LocalUsers){ $body += "<tr><td>$(& $E $user.Name)</td><td>$(& $E $user.Enabled)</td><td>$(& $E $user.LastLogon)</td></tr>" }
     $body += "</tbody></table></div>"
-    $body += "<div><h3>Miembros del Grupo de Administradores</h3><div class='search-box'><input type='text' id='adminSearch' onkeyup=`"searchTable('adminSearch', 'adminTable')`" placeholder='Buscar administrador...'></div><table id='adminTable'><thead><tr><th>Nombre</th><th>Origen</th></tr></thead><tbody>"
+    $body += "<div><h3>$(& $E (Get-AegisString 'inventory.sub_admins'))</h3><div class='search-box'><input type='text' id='adminSearch' onkeyup=`"searchTable('adminSearch', 'adminTable')`" placeholder='$(& $E (Get-AegisString 'inventory.ph_search_admin'))'></div><table id='adminTable'><thead><tr><th>$(& $E (Get-AegisString 'inventory.col_name'))</th><th>$(& $E (Get-AegisString 'inventory.col_source'))</th></tr></thead><tbody>"
         foreach($admin in $InventoryData.AdminUsers){ $body += "<tr><td>$(& $E $admin.Name)</td><td>$(& $E $admin.PrincipalSource)</td></tr>" }
     $body += "</tbody></table></div></div></div>"
 
     # --- PLAN DE ENERGIA ---
-    $body += "<div class='section' id='energia'><h2>Plan de Energia Activo</h2><p>$(& $E $InventoryData.PowerPlan)</p></div>"
+    $body += "<div class='section' id='energia'><h2>$(& $E (Get-AegisString 'inventory.sec_power'))</h2><p>$(& $E $InventoryData.PowerPlan)</p></div>"
 
     # --- PUERTOS ABIERTOS ---
-    $body += "<div class='section' id='puertos'><h2>Puertos de Red Abiertos (Escuchando)</h2><div class='search-box'><input type='text' id='portSearch' onkeyup=`"searchTable('portSearch', 'portTable')`" placeholder='Buscar por puerto o proceso...'></div><table id='portTable'><thead><tr><th>Direccion Local</th><th>Puerto</th><th>Proceso</th><th>PID</th><th>Alcance</th></tr></thead><tbody>"
+    $body += "<div class='section' id='puertos'><h2>$(& $E (Get-AegisString 'inventory.sec_ports'))</h2><div class='search-box'><input type='text' id='portSearch' onkeyup=`"searchTable('portSearch', 'portTable')`" placeholder='$(& $E (Get-AegisString 'inventory.ph_search_port'))'></div><table id='portTable'><thead><tr><th>$(& $E (Get-AegisString 'inventory.col_local_addr'))</th><th>$(& $E (Get-AegisString 'inventory.col_port'))</th><th>$(& $E (Get-AegisString 'inventory.col_process'))</th><th>$(& $E (Get-AegisString 'inventory.col_pid'))</th><th>$(& $E (Get-AegisString 'inventory.col_scope'))</th></tr></thead><tbody>"
         foreach ($port in $InventoryData.ListeningPorts) {
     $body += "<tr><td>$(& $E $port.LocalAddress)</td><td>$(& $E $port.LocalPort)</td><td title='$(& $E $port.ProcessPath)'>$(& $E $port.ProcessName)</td><td>$(& $E $port.OwningProcess)</td><td>$(& $E $port.Scope)</td></tr>"
     }
     $body += "</tbody></table></div>"
 
-    $body += "<div class='section' id='seguridad'><h2>Estado de Seguridad</h2>"
-    $body += "<div><h3>Antivirus</h3>"
+    $body += "<div class='section' id='seguridad'><h2>$(& $E (Get-AegisString 'inventory.sec_security'))</h2>"
+    $body += "<div><h3>$(& $E (Get-AegisString 'inventory.sub_antivirus'))</h3>"
     if ($InventoryData.Security.AntivirusNotice) { $body += "<p>$(& $E $InventoryData.Security.AntivirusNotice)</p>" }
     if ($InventoryData.Security.Antivirus.Count) {
-        $body += "<table><thead><tr><th>Producto</th><th>Estado</th><th>Protección en tiempo real</th><th>Firmas</th><th>Fuente</th></tr></thead><tbody>"
+        $body += "<table><thead><tr><th>$(& $E (Get-AegisString 'inventory.col_product'))</th><th>$(& $E (Get-AegisString 'inventory.col_state'))</th><th>$(& $E (Get-AegisString 'inventory.col_realtime'))</th><th>$(& $E (Get-AegisString 'inventory.col_signatures'))</th><th>$(& $E (Get-AegisString 'inventory.col_av_source'))</th></tr></thead><tbody>"
         foreach ($av in $InventoryData.Security.Antivirus) {
             $body += "<tr><td>$(& $E $av.DisplayName)</td><td>$(& $E $av.Estado)</td><td>$(& $E $av.TiempoReal)</td><td>$(& $E $av.Firmas)</td><td>$(& $E $av.Fuente)</td></tr>"
         }
         $body += "</tbody></table>"
     }
+    $fwOn = Get-AegisString 'inventory.fw_enabled'
+    $fwOff = Get-AegisString 'inventory.fw_disabled'
     $body += "</div><div class='grid-container'>"
-    $firewallStatus = ($InventoryData.Security.Firewall | ForEach-Object { "$($_.Name): $(if($_.Enabled){'Activado'}else{'Desactivado'})" }) -join ' | '
-    $body += "<div><span class='info-label'>Firewall:</span> $(& $E $firewallStatus)</div>"
-    $body += "<div><span class='info-label'>Cifrado de Disco (BitLocker):</span> $(& $E $InventoryData.Security.BitLocker)</div>"
+    $firewallStatus = ($InventoryData.Security.Firewall | ForEach-Object { "$($_.Name): $(if($_.Enabled){$fwOn}else{$fwOff})" }) -join ' | '
+    $body += "<div><span class='info-label'>$(& $E (Get-AegisString 'inventory.lbl_firewall'))</span> $(& $E $firewallStatus)</div>"
+    $body += "<div><span class='info-label'>$(& $E (Get-AegisString 'inventory.lbl_bitlocker'))</span> $(& $E $InventoryData.Security.BitLocker)</div>"
     $body += "</div></div>"
 
-    $body += "<div class='section' id='discos'><h2>Discos</h2><div class='search-box'><input type='text' id='disksSearch' onkeyup=`"searchTable('disksSearch', 'disksTable')`" placeholder='Buscar en discos...'></div><table id='disksTable'><thead><tr><th>Dispositivo</th><th>Tipo</th><th>Tamano (GB)</th><th>Libre (GB)</th><th>Uso</th></tr></thead><tbody>"
+    $body += "<div class='section' id='discos'><h2>$(& $E (Get-AegisString 'inventory.sec_disks'))</h2><div class='search-box'><input type='text' id='disksSearch' onkeyup=`"searchTable('disksSearch', 'disksTable')`" placeholder='$(& $E (Get-AegisString 'inventory.ph_search_disks'))'></div><table id='disksTable'><thead><tr><th>$(& $E (Get-AegisString 'inventory.col_device'))</th><th>$(& $E (Get-AegisString 'inventory.col_type'))</th><th>$(& $E (Get-AegisString 'inventory.col_size_gb'))</th><th>$(& $E (Get-AegisString 'inventory.col_free_gb'))</th><th>$(& $E (Get-AegisString 'inventory.col_usage'))</th></tr></thead><tbody>"
         foreach ($disk in $InventoryData.Disks) { $body += "<tr><td>$(& $E $disk.Dispositivo) ($(& $E $disk.Nombre))</td><td>$(& $E $disk.Tipo)</td><td>$($disk.TamanoTotalGB)</td><td>$($disk.EspacioLibreGB)</td><td>$($disk.UsoPorc)%" + (Get-ProgressBarHtml($disk.UsoPorc)) + "</td></tr>" }
     $body += "</tbody></table></div>"
 	
 	# ---salud de discos fisicos ---
-    $body += "<div class='section' id='salud-discos'><h2>Salud de almacenamiento</h2><div class='search-box'><input type='text' id='smartSearch' onkeyup=`"searchTable('smartSearch', 'smartTable')`" placeholder='Buscar por nombre o estado...'></div><table id='smartTable'><thead><tr><th>Nombre</th><th>Tipo</th><th>No. de Serie</th><th>Estado</th><th>Temperatura</th><th>Desgaste</th><th>Horas</th><th>Fuente</th></tr></thead><tbody>"
+    $body += "<div class='section' id='salud-discos'><h2>$(& $E (Get-AegisString 'inventory.sec_disk_health'))</h2><div class='search-box'><input type='text' id='smartSearch' onkeyup=`"searchTable('smartSearch', 'smartTable')`" placeholder='$(& $E (Get-AegisString 'inventory.ph_search_smart'))'></div><table id='smartTable'><thead><tr><th>$(& $E (Get-AegisString 'inventory.col_name'))</th><th>$(& $E (Get-AegisString 'inventory.col_type'))</th><th>$(& $E (Get-AegisString 'inventory.col_serial_no'))</th><th>$(& $E (Get-AegisString 'inventory.col_state'))</th><th>$(& $E (Get-AegisString 'inventory.col_temp'))</th><th>$(& $E (Get-AegisString 'inventory.col_wear'))</th><th>$(& $E (Get-AegisString 'inventory.col_hours'))</th><th>$(& $E (Get-AegisString 'inventory.col_av_source'))</th></tr></thead><tbody>"
     foreach ($pdisk in $InventoryData.PhysicalDisks) {
-        $healthColor = switch ($pdisk.HealthStatus) {
-            'Saludable'   { 'var(--success-color)' }
-            'Advertencia' { 'var(--warning-color)' }
-            'No saludable' { 'var(--danger-color)' }
-            default       { 'var(--main-text-color)' }
+        $healthColor = switch ($pdisk.HealthRaw) {
+            'Healthy'   { 'var(--success-color)' }
+            'Warning'   { 'var(--warning-color)' }
+            'Unhealthy' { 'var(--danger-color)' }
+            default     { 'var(--main-text-color)' }
         }
-        $temperature = if ($null -ne $pdisk.Temperature) { "$($pdisk.Temperature) C" } else { 'N/D' }
-        $wear = if ($null -ne $pdisk.Wear) { "$($pdisk.Wear)%" } else { 'N/D' }
-        $hours = if ($null -ne $pdisk.PowerOnHours) { $pdisk.PowerOnHours } else { 'N/D' }
+        $temperature = if ($null -ne $pdisk.Temperature) { "$($pdisk.Temperature) C" } else { $ndTxt }
+        $wear = if ($null -ne $pdisk.Wear) { "$($pdisk.Wear)%" } else { $ndTxt }
+        $hours = if ($null -ne $pdisk.PowerOnHours) { $pdisk.PowerOnHours } else { $ndTxt }
         $body += "<tr><td>$(& $E $pdisk.FriendlyName)</td><td>$(& $E $pdisk.MediaType)</td><td>$(& $E $pdisk.SerialNumber)</td><td style='color: $healthColor;'><strong>$(& $E $pdisk.HealthStatus)</strong></td><td>$(& $E $temperature)</td><td>$(& $E $wear)</td><td>$(& $E $hours)</td><td>$(& $E $pdisk.HealthSource)</td></tr>"
     }
     $body += "</tbody></table></div>"
     
-    $body += "<div class='section' id='procesos'><h2>Procesos de Mayor Consumo</h2><div class='grid-container'>"
-    $body += "<div><h3>Top 5 por CPU</h3><table><thead><tr><th>Nombre</th><th>CPU</th></tr></thead><tbody>"
+    $body += "<div class='section' id='procesos'><h2>$(& $E (Get-AegisString 'inventory.sec_processes'))</h2><div class='grid-container'>"
+    $body += "<div><h3>$(& $E (Get-AegisString 'inventory.sub_top_cpu'))</h3><table><thead><tr><th>$(& $E (Get-AegisString 'inventory.col_name'))</th><th>$(& $E (Get-AegisString 'inventory.col_cpu'))</th></tr></thead><tbody>"
     foreach($p in $InventoryData.OSConfig.TopCPU){ $body += "<tr><td>$(& $E $p.Name)</td><td>$(& $E $p.CPU)</td></tr>" }
     $body += "</tbody></table></div>"
-    $body += "<div><h3>Top 5 por Memoria</h3><table><thead><tr><th>Nombre</th><th>Memoria (MB)</th></tr></thead><tbody>"
+    $body += "<div><h3>$(& $E (Get-AegisString 'inventory.sub_top_mem'))</h3><table><thead><tr><th>$(& $E (Get-AegisString 'inventory.col_name'))</th><th>$(& $E (Get-AegisString 'inventory.col_mem_mb'))</th></tr></thead><tbody>"
     foreach($p in $InventoryData.OSConfig.TopMemory){ $body += "<tr><td>$(& $E $p.Name)</td><td>$(& $E $p.Memoria_MB)</td></tr>" }
     $body += "</tbody></table></div></div></div>"
     
-    $body += "<div class='section' id='updates'><h2>Ultimas Actualizaciones Instaladas</h2><table><thead><tr><th>ID</th><th>Descripcion</th><th>Fecha</th></tr></thead><tbody>"
+    $body += "<div class='section' id='updates'><h2>$(& $E (Get-AegisString 'inventory.sec_updates'))</h2><table><thead><tr><th>$(& $E (Get-AegisString 'inventory.col_id'))</th><th>$(& $E (Get-AegisString 'inventory.col_description'))</th><th>$(& $E (Get-AegisString 'inventory.col_date'))</th></tr></thead><tbody>"
     foreach ($hotfix in $InventoryData.OSConfig.Hotfixes) {
-        $installedOn = if ($hotfix.InstalledOn) { try { $hotfix.InstalledOn.ToString('yyyy-MM-dd') } catch { [string]$hotfix.InstalledOn } } else { 'No disponible' }
+        $installedOn = if ($hotfix.InstalledOn) { try { $hotfix.InstalledOn.ToString('yyyy-MM-dd') } catch { [string]$hotfix.InstalledOn } } else { $notAvail }
         $body += "<tr><td>$(& $E $hotfix.HotFixID)</td><td>$(& $E $hotfix.Description)</td><td>$(& $E $installedOn)</td></tr>"
     }
     $body += "</tbody></table></div>"
 
     # --- Instalacion al HTML ---
-    $body += "<div class='section' id='software'><h2>Software Instalado ($($InventoryData.Software.Count))</h2>"
-    $body += "<div class='search-box'><input type='text' id='softwareSearch' onkeyup='searchSoftware()' placeholder='Buscar software por nombre, version o editor...'></div>"
-    $body += "<table id='softwareTable'><thead><tr><th>Nombre</th><th>Version</th><th>Editor</th><th>Fecha de Instalacion</th></tr></thead><tbody>"
+    $body += "<div class='section' id='software'><h2>$(& $E (Get-AegisString 'inventory.sec_software' $InventoryData.Software.Count))</h2>"
+    $body += "<div class='search-box'><input type='text' id='softwareSearch' onkeyup='searchSoftware()' placeholder='$(& $E (Get-AegisString 'inventory.ph_search_software'))'></div>"
+    $body += "<table id='softwareTable'><thead><tr><th>$(& $E (Get-AegisString 'inventory.col_name'))</th><th>$(& $E (Get-AegisString 'inventory.col_version'))</th><th>$(& $E (Get-AegisString 'inventory.col_publisher'))</th><th>$(& $E (Get-AegisString 'inventory.col_install_date'))</th></tr></thead><tbody>"
     foreach ($app in $InventoryData.Software) {
         $body += "<tr><td>$(& $E $app.DisplayName)</td><td>$(& $E $app.DisplayVersion)</td><td>$(& $E $app.Publisher)</td><td>$(& $E $app.InstallDate)</td></tr>"
     }
@@ -1048,23 +1112,23 @@ function Build-FullInventoryHtmlReport {
         <div class="footer"><p>Aegis Phoenix Suite by SOFTMAXTER</p></div>
     </body>
 "@
-    return "<!DOCTYPE html><html lang='es'>$($head)$($body)</html>"
+    return "<!DOCTYPE html><html lang='$htmlLang'>$($head)$($body)</html>"
 }
 
 # --- FUNCIoN PRINCIPAL DEL MENu ---
 
 function Show-InventoryMenu {
     Clear-Host
-    Write-AegisMenuHeading -Title 'Inventario del equipo' -Parent 'Diagnóstico e informes'
+    Write-AegisMenuHeading -Title (Get-AegisString 'inventory.menu_title') -Parent (Get-AegisString 'inventory.menu_parent')
     $invItems = @(
-        @{ Type='Header'; Text='  Formato del reporte'; Color='Cyan' }
-        @{ Value='2'; Label='Página web (HTML)'; Hint='Reporte con tablas y búsqueda' }
-        @{ Value='1'; Label='Texto (TXT)'; Hint='Informe detallado para leer o imprimir' }
-        @{ Value='3'; Label='Hojas de cálculo (CSV)'; Hint='Tablas separadas para analizar los datos' }
-        @{ Type='Header'; Text='  Servicio técnico'; Color='Cyan' }
-        @{ Value='CLIENT'; Label='Resumen para el cliente (HTML)'; Hint='Crea un resumen imprimible y permite elegir los datos que se comparten.' }
-        @{ Value='BEFORE'; Label='Guardar captura antes del servicio'; Hint='Guarda el inventario actual para compararlo al terminar el servicio.' }
-        @{ Value='AFTER'; Label='Comparar después del servicio'; Hint='Compara el inventario actual con una captura guardada.' }
+        @{ Type='Header'; Text=(Get-AegisString 'inventory.hdr_format'); Color='Cyan' }
+        @{ Value='2'; Label=(Get-AegisString 'inventory.opt_html_label'); Hint=(Get-AegisString 'inventory.opt_html_hint') }
+        @{ Value='1'; Label=(Get-AegisString 'inventory.opt_txt_label'); Hint=(Get-AegisString 'inventory.opt_txt_hint') }
+        @{ Value='3'; Label=(Get-AegisString 'inventory.opt_csv_label'); Hint=(Get-AegisString 'inventory.opt_csv_hint') }
+        @{ Type='Header'; Text=(Get-AegisString 'inventory.hdr_service'); Color='Cyan' }
+        @{ Value='CLIENT'; Label=(Get-AegisString 'inventory.opt_client_label'); Hint=(Get-AegisString 'inventory.opt_client_hint') }
+        @{ Value='BEFORE'; Label=(Get-AegisString 'inventory.opt_before_label'); Hint=(Get-AegisString 'inventory.opt_before_hint') }
+        @{ Value='AFTER';  Label=(Get-AegisString 'inventory.opt_after_label');  Hint=(Get-AegisString 'inventory.opt_after_hint') }
     )
     $formatChoice = [string](Show-AegisConsoleMenu -Items $invItems -AllowBack -Panel)
 
@@ -1081,19 +1145,25 @@ function Show-InventoryMenu {
     $reveal = @()
     if ($formatChoice -eq 'CLIENT') {
         Clear-Host
-        Write-AegisMenuHeading -Title 'Privacidad del resumen para el cliente' -Parent @('Diagnóstico e informes', 'Inventario del equipo')
+        Write-AegisMenuHeading -Title (Get-AegisString 'inventory.client_privacy_title') -Parent @((Get-AegisString 'inventory.menu_parent'), (Get-AegisString 'inventory.menu_title'))
         $policy = Show-AegisConsoleMenu -Items @(
-            @{ Value='PRIVATE'; Label='Ocultar usuarios, MAC y números de serie'; Hint='Excluye los tres tipos de identificadores del resumen para el cliente.' }
-            @{ Value='CUSTOM'; Label='Elegir qué datos incluir'; Hint='Decide por separado qué identificadores aparecerán en el resumen.' }
+            @{ Value='PRIVATE'; Label=(Get-AegisString 'inventory.opt_private_label'); Hint=(Get-AegisString 'inventory.opt_private_hint') }
+            @{ Value='CUSTOM';  Label=(Get-AegisString 'inventory.opt_custom_label');  Hint=(Get-AegisString 'inventory.opt_custom_hint') }
         ) -AllowBack -Panel
         if ($policy -eq 'BACK') { return }
         if ($policy -eq 'CUSTOM') {
+            $fieldDisplayMap = @{
+                Usuarios = Get-AegisString 'inventory.field_users'
+                MAC      = Get-AegisString 'inventory.field_mac'
+                Serie    = Get-AegisString 'inventory.field_serial'
+            }
             foreach ($field in @('Usuarios','MAC','Serie')) {
+                $fieldLabel = $fieldDisplayMap[$field]
                 Clear-Host
-                Write-AegisMenuHeading -Title 'Datos del resumen para el cliente' -Parent @('Diagnóstico e informes', 'Inventario del equipo')
+                Write-AegisMenuHeading -Title (Get-AegisString 'inventory.client_fields_title') -Parent @((Get-AegisString 'inventory.menu_parent'), (Get-AegisString 'inventory.menu_title'))
                 $answer = Show-AegisConsoleMenu -Items @(
-                    @{ Value='HIDE'; Label="Ocultar: $field"; Hint="Omite este dato del informe para el cliente." }
-                    @{ Value='SHOW'; Label="Incluir: $field"; Hint="Muestra este dato en el informe para el cliente." }
+                    @{ Value='HIDE'; Label=(Get-AegisString 'inventory.opt_hide_field' $fieldLabel); Hint=(Get-AegisString 'inventory.opt_hide_hint') }
+                    @{ Value='SHOW'; Label=(Get-AegisString 'inventory.opt_show_field' $fieldLabel); Hint=(Get-AegisString 'inventory.opt_show_hint') }
                 ) -AllowBack -Panel
                 if ($answer -eq 'BACK') { return }
                 if ($answer -eq 'SHOW') { $reveal += $field }
@@ -1104,20 +1174,20 @@ function Show-InventoryMenu {
     if ($formatChoice -eq 'AFTER') {
         $files = @(Get-ChildItem -LiteralPath $snapshotDir -Filter '*.json' -File -ErrorAction SilentlyContinue | Sort-Object Name -Descending)
         if (-not $files.Count) {
-            Write-Warning 'Primero guarda una captura antes del servicio.'
-            Read-Host 'Presiona Enter para continuar' | Out-Null
+            Write-Warning (Get-AegisString 'inventory.warn_no_before_snapshot')
+            Read-Host (Get-AegisString 'common.press_enter_continue') | Out-Null
             return
         }
-        $options = @(foreach ($file in $files) { @{Value=$file.FullName;Label=$file.BaseName; Hint=('Última modificación: {0:dd/MM/yyyy HH:mm}' -f $file.LastWriteTime)} })
+        $options = @(foreach ($file in $files) { @{Value=$file.FullName;Label=$file.BaseName; Hint=(Get-AegisString 'inventory.snapshot_hint' ($file.LastWriteTime.ToString('dd/MM/yyyy HH:mm')))} })
         Clear-Host
-        Write-AegisMenuHeading -Title 'Elegir la captura inicial' -Parent @('Diagnóstico e informes', 'Inventario del equipo')
+        Write-AegisMenuHeading -Title (Get-AegisString 'inventory.choose_snapshot_title') -Parent @((Get-AegisString 'inventory.menu_parent'), (Get-AegisString 'inventory.menu_title'))
         $selected = Show-AegisConsoleMenu -Items $options -Panel -AllowBack
         if ($selected -eq 'BACK') { return }
     }
 
     $inventoryData = Get-SystemInventoryData
     
-    $title = "Reporte de Inventario - Aegis Phoenix Suite - $($inventoryData.ReportDate)"
+    $title = Get-AegisString 'inventory.txt_title' $inventoryData.ReportDate
     $reportBaseName = "Reporte_Inventario_$($inventoryData.System.Hostname)_$(Get-Date -Format 'yyyy-MM-dd_HH-mm-ss-fff')"
 
     switch ($formatChoice) {
@@ -1130,9 +1200,9 @@ function Show-InventoryMenu {
                 $snapshot = New-AegisServiceSnapshot $inventoryData
                 $path = Join-Path $snapshotDir "$reportBaseName.json"
                 Write-AegisJsonAtomic -InputObject $snapshot -Path $path
-                Write-Host "Captura inicial guardada en $path" -ForegroundColor Green
+                Write-Host (Get-AegisString 'inventory.snapshot_saved' $path) -ForegroundColor Green
             } catch { Write-Warning $_.Exception.Message }
-            Read-Host 'Presiona Enter para continuar' | Out-Null
+            Read-Host (Get-AegisString 'common.press_enter_continue') | Out-Null
             return
         }
         'AFTER' {
@@ -1141,11 +1211,11 @@ function Show-InventoryMenu {
                 $after = New-AegisServiceSnapshot $inventoryData
                 $rows = @(Compare-AegisServiceSnapshot $before $after)
                 $reportPath = Join-Path $reportDir "${reportBaseName}_Comparacion.html"
-                New-AegisServicePage 'Comparación del servicio' "Antes: $($before.Fecha) · Después: $($after.Fecha)" $rows |
+                New-AegisServicePage (Get-AegisString 'inventory.compare_title') (Get-AegisString 'inventory.compare_subtitle' $before.Fecha $after.Fecha) $rows |
                     Set-Content -LiteralPath $reportPath -Encoding UTF8 -ErrorAction Stop
             } catch {
                 Write-Warning $_.Exception.Message
-                Read-Host 'Presiona Enter para continuar' | Out-Null
+                Read-Host (Get-AegisString 'common.press_enter_continue') | Out-Null
                 return
             }
         }
@@ -1153,121 +1223,130 @@ function Show-InventoryMenu {
             $reportPath = Join-Path -Path $reportDir -ChildPath "$($reportBaseName).txt"
             $reportContent = @()
             
-            $reportContent += "Reporte de Inventario - Aegis Phoenix Suite - $($inventoryData.ReportDate)"
+            $reportContent += $title
             $reportContent += "================================================="
             
-            $reportContent += "=== FICHA DEL EQUIPO Y DIAGNÓSTICO ==="
+            $reportContent += (Get-AegisString 'inventory.txt_sec_summary')
             foreach ($row in (Get-AegisServiceRows $inventoryData)) { $reportContent += "$($row.Grupo) | $($row.Concepto): $($row.Detalle)" }
 
             # --- SECCION: SISTEMA Y CPU ---
             $reportContent += ""
-            $reportContent += "=== SISTEMA OPERATIVO Y CPU ==="
+            $reportContent += (Get-AegisString 'inventory.txt_sec_os_cpu')
             $reportContent += ""
-            $reportContent += "WindowsVersion   : $($inventoryData.System.WindowsVersion)"
-            $reportContent += "Hostname         : $($inventoryData.System.Hostname)"
-            $reportContent += "Procesador       : $($inventoryData.System.Procesador)"
-            $reportContent += "Nucleos          : $($inventoryData.System.Nucleos)"
-            $reportContent += "MemoriaTotalGB   : $($inventoryData.System.MemoriaTotalGB)"
-            $reportContent += "MemoriaMaxGB     : $($inventoryData.System.MemoriaMaxGB)"
-            $reportContent += "MemoriaEnUsoPorc : $($inventoryData.System.MemoriaEnUsoPorc)"
-            $reportContent += "Uptime           : $($inventoryData.System.Uptime)"
+            $reportContent += (Get-AegisString 'inventory.txt_lbl_win_ver' $inventoryData.System.WindowsVersion)
+            $reportContent += (Get-AegisString 'inventory.txt_lbl_hostname' $inventoryData.System.Hostname)
+            $reportContent += (Get-AegisString 'inventory.txt_lbl_processor' $inventoryData.System.Procesador)
+            $reportContent += (Get-AegisString 'inventory.txt_lbl_cores' $inventoryData.System.Nucleos)
+            $reportContent += (Get-AegisString 'inventory.txt_lbl_ram_total' $inventoryData.System.MemoriaTotalGB)
+            $reportContent += (Get-AegisString 'inventory.txt_lbl_ram_max' $inventoryData.System.MemoriaMaxGB)
+            $reportContent += (Get-AegisString 'inventory.txt_lbl_ram_used' $inventoryData.System.MemoriaEnUsoPorc)
+            $reportContent += (Get-AegisString 'inventory.txt_lbl_uptime' $inventoryData.System.Uptime)
             
             # --- SECCION: HARDWARE ---
             $reportContent += ""
-            $reportContent += "=== HARDWARE DETALLADO ==="
+            $reportContent += (Get-AegisString 'inventory.txt_sec_hardware')
             $reportContent += ""
             $firstBoardTxt = @($inventoryData.Hardware.PlacaBase) | Select-Object -First 1
-            $boardTxt = if ($firstBoardTxt) { ("$($firstBoardTxt.Manufacturer) $($firstBoardTxt.Product)").Trim() } else { "No disponible" }
-            $reportContent += "Placa Base       : $boardTxt"
-            $reportContent += "BIOS             : $($inventoryData.Hardware.BIOS)"
-            $reportContent += "VRAM dedicada (suma de GPU físicas): $($inventoryData.Hardware.VRAMTotalDisplay)"
+            $boardTxt = if ($firstBoardTxt) { ("$($firstBoardTxt.Manufacturer) $($firstBoardTxt.Product)").Trim() } else { Get-AegisString 'inventory.not_available' }
+            $reportContent += (Get-AegisString 'inventory.txt_lbl_motherboard' $boardTxt)
+            $reportContent += (Get-AegisString 'inventory.txt_lbl_bios' $inventoryData.Hardware.BIOS)
+            $reportContent += (Get-AegisString 'inventory.txt_lbl_vram_total' $inventoryData.Hardware.VRAMTotalDisplay)
+            $vramDedInlineTxt = Get-AegisString 'inventory.lbl_vram_dedicated_inline'
             foreach ($gpu in $inventoryData.Hardware.GPU) {
-                $gpuLabel = if ($gpu.IsPhysicalAdapter) { 'GPU' } else { 'GPU virtual (excluida de la suma)' }
-                $reportContent += "${gpuLabel}: $($gpu.Name) — VRAM dedicada: $($gpu.VRAM_Display) · $($gpu.VRAM_Source)"
-                $reportContent += "Driver de Video  : $($gpu.DriverVersion)"
+                $gpuLabel = if ($gpu.IsPhysicalAdapter) { Get-AegisString 'inventory.gpu_physical' } else { Get-AegisString 'inventory.gpu_virtual' }
+                $reportContent += "${gpuLabel}: $($gpu.Name) — $vramDedInlineTxt $($gpu.VRAM_Display) · $($gpu.VRAM_Source)"
+                $reportContent += (Get-AegisString 'inventory.txt_lbl_video_driver' $gpu.DriverVersion)
             }
 
             $reportContent += ""
-            $reportContent += "=== MODULOS DE MEMORIA RAM ==="
+            $reportContent += (Get-AegisString 'inventory.txt_sec_ram')
+            $colRamSlot   = Get-AegisString 'inventory.txt_ram_col_slot'
+            $colRamMfr    = Get-AegisString 'inventory.txt_ram_col_mfr'
+            $colRamPart   = Get-AegisString 'inventory.txt_ram_col_part'
+            $colRamSerial = Get-AegisString 'inventory.txt_ram_col_serial'
+            $colRamCap    = Get-AegisString 'inventory.txt_ram_col_cap'
+            $colRamSpeed  = Get-AegisString 'inventory.txt_ram_col_speed'
             $ramTable = $inventoryData.RAMDetails | ForEach-Object {
-            [PSCustomObject]@{
-                Ranura = $_.DeviceLocator
-                Fabricante = $_.Manufacturer
-                'No. de Parte' = $_.PartNumber
-                'No. de Serie' = $_.SerialNumber
-                'Capacidad (GB)' = [math]::Round($_.Capacity / 1GB, 2)
-                'Velocidad (MHz)' = $_.Speed
+                [PSCustomObject]@{
+                    $colRamSlot   = $_.DeviceLocator
+                    $colRamMfr    = $_.Manufacturer
+                    $colRamPart   = $_.PartNumber
+                    $colRamSerial = $_.SerialNumber
+                    $colRamCap    = [math]::Round($_.Capacity / 1GB, 2)
+                    $colRamSpeed  = $_.Speed
                 }
             }
             $reportContent += ($ramTable | Format-Table -Wrap | Out-String).TrimEnd()
 
             $reportContent += ""
-            $reportContent += "=== CUENTAS DE USUARIO LOCALES ==="
+            $reportContent += (Get-AegisString 'inventory.txt_sec_users')
             $reportContent += ($inventoryData.LocalUsers | Format-Table -Wrap | Out-String).TrimEnd()
 
             $reportContent += ""
-            $reportContent += "=== MIEMBROS DEL GRUPO DE ADMINISTRADORES ==="
+            $reportContent += (Get-AegisString 'inventory.txt_sec_admins')
             $reportContent += ($inventoryData.AdminUsers | Format-Table -Wrap | Out-String).TrimEnd()
 
             $reportContent += ""
-            $reportContent += "=== PLAN DE ENERGIA ACTIVO ==="
+            $reportContent += (Get-AegisString 'inventory.txt_sec_power')
             $reportContent += ""
             $reportContent += $inventoryData.PowerPlan
 
             $reportContent += ""
-            $reportContent += "=== PUERTOS DE RED ABIERTOS (ESCUCHANDO) ==="
+            $reportContent += (Get-AegisString 'inventory.txt_sec_ports')
             $reportContent += ($inventoryData.ListeningPorts | Format-Table -Wrap | Out-String).TrimEnd()
 
             # --- SECCION: SEGURIDAD
             $reportContent += ""
-            $reportContent += "=== ESTADO DE SEGURIDAD ==="
+            $reportContent += (Get-AegisString 'inventory.txt_sec_security')
             $reportContent += ""
-            $reportContent += "Antivirus"
+            $reportContent += (Get-AegisString 'inventory.sub_antivirus')
             if ($inventoryData.Security.AntivirusNotice) { $reportContent += $inventoryData.Security.AntivirusNotice }
             foreach ($av in $inventoryData.Security.Antivirus) {
-                $reportContent += "  $($av.DisplayName) — $($av.Estado)"
-                $reportContent += "    Protección en tiempo real: $($av.TiempoReal) | Firmas: $($av.Firmas) | Fuente: $($av.Fuente)"
+                $reportContent += (Get-AegisString 'inventory.txt_av_line' $av.DisplayName $av.Estado)
+                $reportContent += (Get-AegisString 'inventory.txt_av_detail' $av.TiempoReal $av.Firmas $av.Fuente)
             }
-            $reportContent += "Firewall  : $(($inventoryData.Security.Firewall | ForEach-Object { "$($_.Name): $(if($_.Enabled){'Activado'}else{'Desactivado'})" }) -join ' | ')"
+            $fwOn = Get-AegisString 'inventory.fw_enabled'
+            $fwOff = Get-AegisString 'inventory.fw_disabled'
+            $reportContent += "Firewall  : $(($inventoryData.Security.Firewall | ForEach-Object { "$($_.Name): $(if($_.Enabled){$fwOn}else{$fwOff})" }) -join ' | ')"
             $reportContent += "BitLocker : $($inventoryData.Security.BitLocker)"
 
             # --- SECCION: DISCOS
             $reportContent += ""
-            $reportContent += "=== DISCOS ==="
+            $reportContent += (Get-AegisString 'inventory.txt_sec_disks')
             $reportContent += ($inventoryData.Disks | Format-Table | Out-String).TrimEnd()
             
             # --- SECCION: SALUD DISCOS
             $reportContent += ""
-            $reportContent += "=== DIAGNOSTICO DE SALUD DE DISCOS (S.M.A.R.T.) ==="
+            $reportContent += (Get-AegisString 'inventory.txt_sec_disk_health')
             $reportContent += ($inventoryData.PhysicalDisks | Format-Table | Out-String).TrimEnd()
 
             # --- SECCION: RED
             $reportContent += ""
-            $reportContent += "=== RED ==="
+            $reportContent += (Get-AegisString 'inventory.txt_sec_network')
             $reportContent += ($inventoryData.Network | Format-Table -Wrap | Out-String).TrimEnd()
 
             # --- SECCIONES: PROCESOS
             $reportContent += ""
-            $reportContent += "=== PROCESOS DE MAYOR CONSUMO (CPU) ==="
+            $reportContent += (Get-AegisString 'inventory.txt_sec_top_cpu')
             $reportContent += ($inventoryData.OSConfig.TopCPU | Format-Table | Out-String).TrimEnd()
             $reportContent += ""
-            $reportContent += "=== PROCESOS DE MAYOR CONSUMO (MEMORIA) ==="
+            $reportContent += (Get-AegisString 'inventory.txt_sec_top_mem')
             $reportContent += ($inventoryData.OSConfig.TopMemory | Format-Table | Out-String).TrimEnd()
 
             # --- SECCION: ACTUALIZACIONES
             $reportContent += ""
-            $reportContent += "=== ULTIMAS ACTUALIZACIONES INSTALADAS ==="
+            $reportContent += (Get-AegisString 'inventory.txt_sec_updates')
             $reportContent += ($inventoryData.OSConfig.Hotfixes | Format-Table -Wrap | Out-String).TrimEnd()
 
             # --- SECCION: SOFTWARE
             $reportContent += ""
-            $reportContent += "=== SOFTWARE INSTALADO ($($inventoryData.Software.Count)) ==="
-            foreach ($app in $inventoryData.Software) {
+            $reportContent += (Get-AegisString 'inventory.txt_sec_software' $inventoryData.Software.Count)
+            foreach ($app in $InventoryData.Software) {
                 $reportContent += "-------------------------------------------------"
-                $reportContent += "Nombre    : $($app.DisplayName)"
-                $reportContent += "Version   : $($app.DisplayVersion)"
-                $reportContent += "Editor    : $($app.Publisher)"
-                $reportContent += "Instalado : $($app.InstallDate)"
+                $reportContent += (Get-AegisString 'inventory.txt_sw_name' $app.DisplayName)
+                $reportContent += (Get-AegisString 'inventory.txt_sw_version' $app.DisplayVersion)
+                $reportContent += (Get-AegisString 'inventory.txt_sw_publisher' $app.Publisher)
+                $reportContent += (Get-AegisString 'inventory.txt_sw_installed' $app.InstallDate)
             }
             $reportContent | Out-File -LiteralPath $reportPath -Encoding UTF8            
         }
@@ -1277,30 +1356,57 @@ function Show-InventoryMenu {
             Set-Content -LiteralPath $reportPath -Value $htmlContent -Encoding UTF8
         }
         '3' { # CSV
-            Write-Host "Generando multiples archivos CSV..." -ForegroundColor Yellow
+            Write-Host (Get-AegisString 'inventory.generating_csv') -ForegroundColor Yellow
             $utf8Bom = [byte[]](0xEF, 0xBB, 0xBF)
 
+            $csvColGroup  = Get-AegisString 'inventory.csv_col_group'
+            $csvColItem   = Get-AegisString 'inventory.csv_col_item'
+            $csvColDetail = Get-AegisString 'inventory.csv_col_detail'
+            $csvColGpu    = Get-AegisString 'inventory.csv_col_gpu'
+            $csvColInst   = Get-AegisString 'inventory.csv_col_instance'
+            $csvColPhys   = Get-AegisString 'inventory.csv_col_phys_gpu'
+            $csvColVramB  = Get-AegisString 'inventory.csv_col_vram_bytes'
+            $csvColVram   = Get-AegisString 'inventory.csv_col_vram'
+            $csvColSrc    = Get-AegisString 'inventory.csv_col_source'
+            $csvColSum    = Get-AegisString 'inventory.csv_col_vram_sum'
+            $csvColProd   = Get-AegisString 'inventory.csv_col_product'
+            $csvColState  = Get-AegisString 'inventory.csv_col_state'
+            $csvColRt     = Get-AegisString 'inventory.csv_col_realtime'
+            $csvColSig    = Get-AegisString 'inventory.csv_col_signatures'
+            $csvColNotice = Get-AegisString 'inventory.csv_col_notice'
+
             $csvEncoding = New-Object System.Text.UTF8Encoding($true)
-            $serviceCsv = @((Get-AegisServiceRows $inventoryData) | ConvertTo-Csv -NoTypeInformation)
+            $serviceCsv = @((Get-AegisServiceRows $inventoryData) | Select-Object @{N=$csvColGroup;E={$_.Grupo}}, @{N=$csvColItem;E={$_.Concepto}}, @{N=$csvColDetail;E={$_.Detalle}} | ConvertTo-Csv -NoTypeInformation)
             [IO.File]::WriteAllLines((Join-Path $reportDir "${reportBaseName}_Ficha.csv"), [string[]]$serviceCsv, $csvEncoding)
             $gpuCsv = @(foreach ($gpu in $inventoryData.Hardware.GPU) {
-                [PSCustomObject]@{ GPU=$gpu.Name; Instancia=$gpu.PNPDeviceID; GPUFisica=$gpu.IsPhysicalAdapter
-                    VRAMDedicadaBytes=$gpu.VRAM_Bytes; VRAMDedicada=$gpu.VRAM_Display; Fuente=$gpu.VRAM_Source
-                    SumaGPUFisicas=$inventoryData.Hardware.VRAMTotalDisplay }
+                [PSCustomObject]@{
+                    $csvColGpu   = $gpu.Name
+                    $csvColInst  = $gpu.PNPDeviceID
+                    $csvColPhys  = $gpu.IsPhysicalAdapter
+                    $csvColVramB = $gpu.VRAM_Bytes
+                    $csvColVram  = $gpu.VRAM_Display
+                    $csvColSrc   = $gpu.VRAM_Source
+                    $csvColSum   = $inventoryData.Hardware.VRAMTotalDisplay
+                }
             })
             if (-not $gpuCsv.Count) {
-                $serviceCsv = @((Get-AegisServiceRows $inventoryData) | ConvertTo-Csv -NoTypeInformation)
-            [IO.File]::WriteAllLines((Join-Path $reportDir "${reportBaseName}_Ficha.csv"), [string[]]$serviceCsv, $csvEncoding)
-            $gpuCsv = @([PSCustomObject]@{ GPU='Sin datos'; Instancia=''; GPUFisica=$null; VRAMDedicadaBytes=$null
-                    VRAMDedicada='No disponible'; Fuente=''; SumaGPUFisicas=$inventoryData.Hardware.VRAMTotalDisplay })
+                $gpuCsv = @([PSCustomObject]@{
+                    $csvColGpu   = (Get-AegisString 'inventory.no_data_plural')
+                    $csvColInst  = ''
+                    $csvColPhys  = $null
+                    $csvColVramB = $null
+                    $csvColVram  = (Get-AegisString 'inventory.not_available')
+                    $csvColSrc   = ''
+                    $csvColSum   = $inventoryData.Hardware.VRAMTotalDisplay
+                })
             }
             $avCsv = @($inventoryData.Security.Antivirus)
             if (-not $avCsv.Count) {
-                $avCsv = @([PSCustomObject]@{ DisplayName=''; Estado='Sin verificar'; TiempoReal=''; Firmas=''; Fuente='' })
+                $avCsv = @([PSCustomObject]@{ DisplayName=''; Estado=(Get-AegisString 'inventory.av_state_unverified'); TiempoReal=''; Firmas=''; Fuente='' })
             }
             $gpuLines = @($gpuCsv | ConvertTo-Csv -NoTypeInformation)
-            $avLines = @($avCsv | Select-Object @{N='Producto';E={$_.DisplayName}}, Estado, TiempoReal, Firmas, Fuente, @{
-                N='Observación';E={$inventoryData.Security.AntivirusNotice}
+            $avLines = @($avCsv | Select-Object @{N=$csvColProd;E={$_.DisplayName}}, @{N=$csvColState;E={$_.Estado}}, @{N=$csvColRt;E={$_.TiempoReal}}, @{N=$csvColSig;E={$_.Firmas}}, @{N=$csvColSrc;E={$_.Fuente}}, @{
+                N=$csvColNotice;E={$inventoryData.Security.AntivirusNotice}
             } | ConvertTo-Csv -NoTypeInformation)
             [IO.File]::WriteAllLines((Join-Path $reportDir "${reportBaseName}_GPU.csv"), [string[]]$gpuLines, $csvEncoding)
             [IO.File]::WriteAllLines((Join-Path $reportDir "${reportBaseName}_Antivirus.csv"), [string[]]$avLines, $csvEncoding)
@@ -1346,11 +1452,11 @@ function Show-InventoryMenu {
         }
     }
 
-    Write-Host "`n[OK] Reporte(s) generado(s) exitosamente en: '$reportPath'" -ForegroundColor Green
+    Write-Host (Get-AegisString 'inventory.report_generated' $reportPath) -ForegroundColor Green
     if ($formatChoice -ne '3') { 
         Start-Process -FilePath $reportPath
     } else {
         Start-Process -FilePath 'explorer.exe' -ArgumentList "`"$reportDir`""
     }
-    Read-Host "`nPresiona Enter para volver..."
+    Read-Host ("`n" + (Get-AegisString 'common.press_enter_back'))
 }

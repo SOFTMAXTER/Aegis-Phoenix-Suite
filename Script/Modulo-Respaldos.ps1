@@ -107,7 +107,7 @@ function Get-AegisBackupDestinationFile {
         $SourceFile.FullName.Equals($candidate, [StringComparison]::OrdinalIgnoreCase) -or
         $SourceFile.FullName.StartsWith($candidate + '\', [StringComparison]::OrdinalIgnoreCase)
     } | Sort-Object Length -Descending | Select-Object -First 1
-    if (-not $baseSourceFolder) { throw "No se pudo resolver el origen de '$($SourceFile.FullName)'." }
+    if (-not $baseSourceFolder) { throw (Get-AegisString 'backups.err_resolve_source' $SourceFile.FullName) }
     $baseSourceFolder = (Get-Item -LiteralPath $baseSourceFolder -ErrorAction Stop).FullName.TrimEnd('\')
     $relativePath = $SourceFile.FullName.Substring($baseSourceFolder.Length).TrimStart('\')
     return (Join-Path (Join-Path $DestinationPath (Split-Path $baseSourceFolder -Leaf)) $relativePath)
@@ -133,20 +133,20 @@ function Remove-AegisVerifiedMoveSources {
         $destinationFile = Get-AegisBackupDestinationFile -SourceFile $sourceFile -SourcePaths $SourcePaths -DestinationPath $DestinationPath -BackupType $BackupType
         $destinationItem = Get-Item -LiteralPath $destinationFile -ErrorAction Stop
         if ($destinationItem.Length -ne $sourceFile.Length) {
-            throw "El tamaño no coincide para '$($sourceFile.FullName)'. El origen no se eliminara."
+            throw (Get-AegisString 'backups.err_size_mismatch' $sourceFile.FullName)
         }
         if ($VerificationType -eq 'Deep') {
             $sourceHash = (Get-FileHash -LiteralPath $sourceFile.FullName -Algorithm SHA256 -ErrorAction Stop).Hash
             $destinationHash = (Get-FileHash -LiteralPath $destinationFile -Algorithm SHA256 -ErrorAction Stop).Hash
-            if ($sourceHash -ne $destinationHash) { throw "El hash no coincide para '$($sourceFile.FullName)'." }
+            if ($sourceHash -ne $destinationHash) { throw (Get-AegisString 'backups.err_hash_mismatch' $sourceFile.FullName) }
         } elseif ([math]::Abs(($sourceFile.LastWriteTimeUtc - $destinationItem.LastWriteTimeUtc).TotalSeconds) -gt 2) {
-            throw "La fecha de modificacion no coincide para '$($sourceFile.FullName)'. Usa verificacion hash si el archivo cambia activamente."
+            throw (Get-AegisString 'backups.err_mtime_mismatch' $sourceFile.FullName)
         }
         $validated.Add([PSCustomObject]@{ Source=$sourceFile.FullName; Destination=$destinationFile })
     }
 
     foreach ($entry in $validated) {
-        if ($PSCmdlet.ShouldProcess($entry.Source, 'Eliminar archivo de origen ya verificado')) {
+        if ($PSCmdlet.ShouldProcess($entry.Source, (Get-AegisString 'backups.should_remove_verified'))) {
             Remove-Item -LiteralPath $entry.Source -Force -ErrorAction Stop
         }
     }
@@ -173,7 +173,7 @@ function Invoke-BackupRobocopyVerification {
     [CmdletBinding()]
     param($logFile, $baseRoboCopyArgs, $backupType, $sourcePaths, $destinationPath, $Mode, [string[]]$ExcludeDirs = @())
 
-    Write-Host "`n[+] Iniciando comprobacion de integridad (RAPIDA /L)..." -ForegroundColor Yellow
+    Write-Host (Get-AegisString 'backups.verify_fast_start') -ForegroundColor Yellow
     $verifyBaseArgs = @($baseRoboCopyArgs) + @('/L')
     $logArg = "/LOG+:$logFile"
     $destClean = Format-AegisRobocopyPath -Path $destinationPath
@@ -184,12 +184,12 @@ function Invoke-BackupRobocopyVerification {
         foreach ($group in $filesByDirectory) {
             $sourceDir = Format-AegisRobocopyPath -Path $group.Name
             $fileNames = @($group.Group | ForEach-Object { $_.Name })
-            Write-Host " - Verificando lote desde '$sourceDir'..." -ForegroundColor Gray
+            Write-Host (Get-AegisString 'backups.verify_batch' $sourceDir) -ForegroundColor Gray
             $currentArgs = @($sourceDir, $destClean) + $fileNames + $verifyBaseArgs + @($logArg)
             $proc = Invoke-AegisNativeProcess -FilePath 'robocopy.exe' -ArgumentList $currentArgs -TimeoutSeconds 43200 -ValidExitCodes @(0,1,2,3,4,5,6,7) -StreamOutput -NoThrow
             if (-not (Test-AegisRobocopyVerificationExitCode -ExitCode $proc.ExitCode -Mode $Mode)) {
                 $verificationFailed = $true
-                Write-Warning "La comprobacion detecto diferencias en '$sourceDir' (codigo $($proc.ExitCode))."
+                Write-Warning (Get-AegisString 'backups.verify_diff_dir' $sourceDir $proc.ExitCode)
             }
         }
     } else {
@@ -199,19 +199,19 @@ function Invoke-BackupRobocopyVerification {
             $folderName = Split-Path $sourceFolder -Leaf
             $destinationFolder = Format-AegisRobocopyPath -Path (Join-Path $destinationPath $folderName)
             $sourceClean = Format-AegisRobocopyPath -Path $sourceFolder
-            Write-Host "`n[+] Verificando '$folderName'..." -ForegroundColor Gray
+            Write-Host (Get-AegisString 'backups.verify_folder' $folderName) -ForegroundColor Gray
             $currentArgs = @($sourceClean, $destinationFolder) + $folderArgs + @($logArg)
             $proc = Invoke-AegisNativeProcess -FilePath 'robocopy.exe' -ArgumentList $currentArgs -TimeoutSeconds 43200 -ValidExitCodes @(0,1,2,3,4,5,6,7) -StreamOutput -NoThrow
             if (-not (Test-AegisRobocopyVerificationExitCode -ExitCode $proc.ExitCode -Mode $Mode)) {
                 $verificationFailed = $true
-                Write-Warning "La comprobacion detecto diferencias en '$folderName' (codigo $($proc.ExitCode))."
+                Write-Warning (Get-AegisString 'backups.verify_diff_folder' $folderName $proc.ExitCode)
             }
         }
     }
     if ($verificationFailed) {
         throw "ROBOCOPY_VERIFICATION_FAILURE"
     }
-    Write-Host "[OK] Verificacion rapida correcta: no se detectaron diferencias." -ForegroundColor Green
+    Write-Host (Get-AegisString 'backups.verify_fast_ok') -ForegroundColor Green
     return $true
 }
 
@@ -220,7 +220,7 @@ function Invoke-BackupHashVerification {
     [CmdletBinding()]
     param($sourcePaths, $destinationPath, $backupType, $logFile, [string[]]$ExcludedDirNames = @())
     
-    Write-Host "`n[+] Iniciando comprobacion profunda por Hash (SHA256)..." -ForegroundColor Yellow
+    Write-Host (Get-AegisString 'backups.verify_hash_start') -ForegroundColor Yellow
     
     $sourceFiles = @()
     if ($backupType -eq 'Files') {
@@ -231,7 +231,7 @@ function Invoke-BackupHashVerification {
         })
     }
 
-    if ($sourceFiles.Count -eq 0) { Write-Warning "Sin archivos para verificar."; return }
+    if ($sourceFiles.Count -eq 0) { Write-Warning (Get-AegisString 'backups.verify_no_files'); return }
 
     $totalFiles = $sourceFiles.Count
     $checkedFiles = 0; $mismatchedFiles = 0; $missingFiles = 0; $readErrors = 0
@@ -240,7 +240,7 @@ function Invoke-BackupHashVerification {
     foreach ($sourceFile in $sourceFiles) {
         $checkedFiles++
         if ($checkedFiles % 5 -eq 0) {
-            Write-Progress -Activity "Calculando Hash (SHA256)" -Status "Archivo $checkedFiles de $totalFiles" -PercentComplete (($checkedFiles / $totalFiles) * 100)
+            Write-Progress -Activity (Get-AegisString 'backups.hash_progress_activity') -Status (Get-AegisString 'backups.hash_progress_status' $checkedFiles $totalFiles) -PercentComplete (($checkedFiles / $totalFiles) * 100)
         }
         
         $destinationFile = Get-AegisBackupDestinationFile -SourceFile $sourceFile -SourcePaths $sourcePaths -DestinationPath $destinationPath -BackupType $backupType
@@ -252,7 +252,7 @@ function Invoke-BackupHashVerification {
                 
                 if ($h1 -ne $h2) {
                     $mismatchedFiles++
-                    Write-Host "`n[!] DISCREPANCIA: $($sourceFile.Name)" -ForegroundColor Red
+                    Write-Host (Get-AegisString 'backups.hash_mismatch_file' $sourceFile.Name) -ForegroundColor Red
                     $details.Add("DIFF: $($sourceFile.FullName)")
                 }
             } catch {
@@ -263,18 +263,18 @@ function Invoke-BackupHashVerification {
             }
         } else {
             $missingFiles++
-            Write-Host "`n[!] FALTANTE: $($sourceFile.Name)" -ForegroundColor Red
+            Write-Host (Get-AegisString 'backups.hash_missing_file' $sourceFile.Name) -ForegroundColor Red
             $details.Add("FALTANTE: $destinationFile")
         }
     }
-    Write-Progress -Activity "Calculando Hash (SHA256)" -Completed
+    Write-Progress -Activity (Get-AegisString 'backups.hash_progress_activity') -Completed
     
     $logTxt = "`r`n--- RESUMEN HASH ---`r`nTotal: $totalFiles | Diferentes: $mismatchedFiles | Faltan: $missingFiles | Errores de lectura: $readErrors`r`n"
     if ($details.Count -gt 0) { $logTxt += ($details | Out-String) }
     $logTxt | Out-File -FilePath $logFile -Append -Encoding UTF8
     
     if ($mismatchedFiles -eq 0 -and $missingFiles -eq 0 -and $readErrors -eq 0) { 
-        Write-Host "[OK] Integridad Hash Correcta." -ForegroundColor Green 
+        Write-Host (Get-AegisString 'backups.verify_hash_ok') -ForegroundColor Green 
         return $true
     } else { 
         # Lanzamos una excepcion controlada para que el modulo principal sepa que fallo
@@ -319,12 +319,12 @@ function Get-AegisKnownUserBackupFolders {
     }
 
     $folders = @(
-        [PSCustomObject]@{ Name='Escritorio'; Path=(Resolve-KnownFolderPath -RegistryName 'Desktop' -SpecialFolder 'Desktop'); Exists=$false }
-        [PSCustomObject]@{ Name='Documentos'; Path=(Resolve-KnownFolderPath -RegistryName 'Personal' -SpecialFolder 'MyDocuments'); Exists=$false }
-        [PSCustomObject]@{ Name='Imagenes'; Path=(Resolve-KnownFolderPath -RegistryName 'My Pictures' -SpecialFolder 'MyPictures'); Exists=$false }
-        [PSCustomObject]@{ Name='Musica'; Path=(Resolve-KnownFolderPath -RegistryName 'My Music' -SpecialFolder 'MyMusic'); Exists=$false }
-        [PSCustomObject]@{ Name='Videos'; Path=(Resolve-KnownFolderPath -RegistryName 'My Video' -SpecialFolder 'MyVideos'); Exists=$false }
-        [PSCustomObject]@{ Name='Descargas'; Path=$downloadsPath; Exists=$false }
+        [PSCustomObject]@{ Name=(Get-AegisString 'backups.folder_desktop'); Path=(Resolve-KnownFolderPath -RegistryName 'Desktop' -SpecialFolder 'Desktop'); Exists=$false }
+        [PSCustomObject]@{ Name=(Get-AegisString 'backups.folder_documents'); Path=(Resolve-KnownFolderPath -RegistryName 'Personal' -SpecialFolder 'MyDocuments'); Exists=$false }
+        [PSCustomObject]@{ Name=(Get-AegisString 'backups.folder_pictures'); Path=(Resolve-KnownFolderPath -RegistryName 'My Pictures' -SpecialFolder 'MyPictures'); Exists=$false }
+        [PSCustomObject]@{ Name=(Get-AegisString 'backups.folder_music'); Path=(Resolve-KnownFolderPath -RegistryName 'My Music' -SpecialFolder 'MyMusic'); Exists=$false }
+        [PSCustomObject]@{ Name=(Get-AegisString 'backups.folder_videos'); Path=(Resolve-KnownFolderPath -RegistryName 'My Video' -SpecialFolder 'MyVideos'); Exists=$false }
+        [PSCustomObject]@{ Name=(Get-AegisString 'backups.folder_downloads'); Path=$downloadsPath; Exists=$false }
     )
     foreach ($folder in $folders) {
         $folder.Exists = -not [string]::IsNullOrWhiteSpace($folder.Path) -and (Test-Path -LiteralPath $folder.Path -PathType Container)
@@ -363,7 +363,7 @@ function Invoke-UserDataBackup {
         $folderItems = @($sourceItems | Where-Object { $_.PSIsContainer })
         $fileItems = @($sourceItems | Where-Object { -not $_.PSIsContainer })
         if ($folderItems.Count -gt 0 -and $fileItems.Count -gt 0) {
-            throw 'No se pueden mezclar carpetas y archivos en una misma operacion de respaldo.'
+            throw (Get-AegisString 'backups.err_mixed_types')
         }
         if ($folderItems.Count -eq $sourceItems.Count) {
             $backupType = 'Folders'
@@ -378,20 +378,20 @@ function Invoke-UserDataBackup {
     }
 
     if ($sourcePaths.Count -eq 0) {
-        throw 'No hay carpetas o archivos validos seleccionados para respaldar.'
+        throw (Get-AegisString 'backups.err_no_valid_sources')
     }
     if ($backupType -eq 'Files' -and $Mode -eq 'Mirror') {
-        throw 'El modo Espejo solo es valido para carpetas. Para archivos individuales usa Copia o Mover.'
+        throw (Get-AegisString 'backups.err_mirror_files')
     }
     
     # 2. Solicitamos destino
     if ([string]::IsNullOrWhiteSpace($DestinationPath)) {
-        Write-Host "`n[+] Por favor, selecciona la carpeta de destino para el respaldo..." -ForegroundColor Yellow
-        $DestinationPath = Select-PathDialog -DialogType 'Folder' -Title "Paso 2: Elige la Carpeta de Destino"
+        Write-Host (Get-AegisString 'backups.select_dest_prompt') -ForegroundColor Yellow
+        $DestinationPath = Select-PathDialog -DialogType 'Folder' -Title (Get-AegisString 'backups.select_dest_dialog_title')
     }
     
     if ([string]::IsNullOrWhiteSpace($DestinationPath)) {
-        Write-Warning 'No se selecciono destino. Operacion cancelada.'
+        Write-Warning (Get-AegisString 'backups.no_dest_cancelled')
         return $null
     }
 
@@ -405,7 +405,7 @@ function Invoke-UserDataBackup {
             [PSCustomObject]@{ Path=$_; DestinationName=(Split-Path $_ -Leaf) }
         } | Group-Object DestinationName | Where-Object Count -gt 1)
         if ($duplicateFolderNames.Count -gt 0) {
-            throw "Hay carpetas de origen con el mismo nombre de destino ($($duplicateFolderNames.Name -join ', ')). Selecciona una carpeta padre o usa destinos separados."
+            throw (Get-AegisString 'backups.err_duplicate_folder_names' ($duplicateFolderNames.Name -join ', '))
         }
     }
     foreach ($src in $sourcePaths) {
@@ -416,7 +416,7 @@ function Invoke-UserDataBackup {
             $sourceInsideDestination = $srcFull.Equals($destFull, [System.StringComparison]::OrdinalIgnoreCase) -or
                 $srcFull.StartsWith($destFull + '\', [System.StringComparison]::OrdinalIgnoreCase)
             if ($destInsideSource -or $sourceInsideDestination) {
-                throw "El origen '$srcFull' y el destino no pueden contenerse entre si ni ser la misma ruta."
+                throw (Get-AegisString 'backups.err_nested_paths' $srcFull)
             }
         }
     }
@@ -425,12 +425,12 @@ function Invoke-UserDataBackup {
         $sourceFileItems = @($sourcePaths | ForEach-Object { Get-Item -LiteralPath $_ -ErrorAction Stop })
         $duplicateNames = $sourceFileItems | Group-Object Name | Where-Object Count -gt 1
         if ($duplicateNames) {
-            throw "Hay archivos de carpetas distintas con el mismo nombre ($($duplicateNames.Name -join ', ')). Usa una carpeta como origen para evitar sobrescrituras."
+            throw (Get-AegisString 'backups.err_duplicate_file_names' ($duplicateNames.Name -join ', '))
         }
         foreach ($sourceFileItem in $sourceFileItems) {
             $targetFileFull = [System.IO.Path]::GetFullPath((Join-Path $destFull $sourceFileItem.Name))
             if ($targetFileFull.Equals($sourceFileItem.FullName, [System.StringComparison]::OrdinalIgnoreCase)) {
-                throw "El destino resolveria al mismo archivo de origen: '$($sourceFileItem.FullName)'."
+                throw (Get-AegisString 'backups.err_same_file_dest' $sourceFileItem.FullName)
             }
         }
     }
@@ -442,19 +442,19 @@ function Invoke-UserDataBackup {
         $sameVolumeDrives = @($sourceDrives | Where-Object { $destDrive -and $_ -eq $destDrive })
 
         if ($sameVolumeDrives.Count -gt 0) {
-            Write-Warning "AVISO: Hay origenes y destino en el mismo volumen ($($sameVolumeDrives -join ', ')). Esto no protege contra una falla de esa unidad."
+            Write-Warning (Get-AegisString 'backups.warn_same_volume' ($sameVolumeDrives -join ', '))
             if (-not $SkipSameVolumePrompt) {
-                if ($NoPause) { throw 'La ejecucion no interactiva requiere confirmar explicitamente el uso del mismo volumen.' }
-                if ((Read-Host "Estas seguro de que deseas continuar? (S/N)").ToUpper() -ne 'S') { return $null }
+                if ($NoPause) { throw (Get-AegisString 'backups.err_same_volume_noninteractive') }
+                if (-not (Test-AegisYesResponse (Read-Host (Get-AegisString 'backups.prompt_continue_yn')))) { return $null }
             }
         }
     } catch {
-        Write-Warning "No se pudo comparar el volumen de origen y destino: $($_.Exception.Message)"
+        Write-Warning (Get-AegisString 'backups.warn_compare_volume' $_.Exception.Message)
     }
     
     # 3. Calculo de espacio
     Clear-Host
-    Write-Host "`n[+] Calculando espacio requerido..." -ForegroundColor Yellow
+    Write-Host (Get-AegisString 'backups.calculating_space') -ForegroundColor Yellow
     [long]$sourceTotalSize = 0
     try {
         if ($backupType -eq 'Files') {
@@ -465,7 +465,7 @@ function Invoke-UserDataBackup {
                 $sourceTotalSize += [long](($filesInFolder | Measure-Object -Property Length -Sum).Sum)
             }
         }
-    } catch { Write-Warning "Calculo aproximado." }
+    } catch { Write-Warning (Get-AegisString 'backups.warn_approx_size') }
     
     $destDriveLetter = Split-Path $destinationPath -Qualifier -ErrorAction SilentlyContinue
     $driveInfo = if ($destDriveLetter) { Get-Volume | Where-Object { ($_.DriveLetter + ":") -eq $destDriveLetter } | Select-Object -First 1 } else { $null }
@@ -473,17 +473,17 @@ function Invoke-UserDataBackup {
     $destSupportsAcl = ($null -ne $driveInfo -and $driveInfo.FileSystem -in @('NTFS','ReFS'))
 
     if ($null -eq $destinationFreeSpace) {
-        Write-Warning "No fue posible determinar el espacio libre del destino (por ejemplo, una ruta UNC)."
+        Write-Warning (Get-AegisString 'backups.warn_unknown_free_space')
         if (-not $AllowUnknownDestinationSpace) {
-            if ($NoPause) { throw 'No se pudo validar el espacio libre y no se autorizo continuar sin esa comprobacion.' }
-            if ((Read-Host "Continuar sin validacion de espacio? (S/N)").ToUpper() -ne 'S') { return $null }
+            if ($NoPause) { throw (Get-AegisString 'backups.err_unknown_space_noninteractive') }
+            if (-not (Test-AegisYesResponse (Read-Host (Get-AegisString 'backups.prompt_continue_no_space_yn')))) { return $null }
         }
     }
 
     if ($null -ne $destinationFreeSpace -and $sourceTotalSize -gt $destinationFreeSpace) {
         $neededGB = [math]::Round($sourceTotalSize / 1GB, 2)
         $freeGB = [math]::Round($destinationFreeSpace / 1GB, 2)
-        throw "Espacio insuficiente: se requieren aproximadamente $neededGB GB y hay $freeGB GB libres."
+        throw (Get-AegisString 'backups.err_insufficient_space' $neededGB $freeGB)
     }
 
     # 4. Configurar Robocopy (usa DATS+/B solo en NTFS/ReFS; en FAT32/exFAT/SMB usa DAT+/FFT)
@@ -501,33 +501,33 @@ function Invoke-UserDataBackup {
 
     # --- ACTUALIZACIoN DE DESCRIPCIoN DE MODO ---
     $modeDescription = switch ($Mode) {
-        'Mirror' { "Sincronizacion (ESPEJO - Borra en destino)" }
-        'Move'   { "Mover (CORTAR y PEGAR - Borra en origen)" }
-        default  { "Respaldo Incremental (Copia)" }
+        'Mirror' { Get-AegisString 'backups.mode_desc_mirror' }
+        'Move'   { Get-AegisString 'backups.mode_desc_move' }
+        default  { Get-AegisString 'backups.mode_desc_copy' }
     }
     
-    Write-Host "--- RESUMEN DE RESPALDO ---" -ForegroundColor Cyan
-    Write-Host "Modo: $modeDescription"
-    Write-Host "Destino: $destinationPath"
-    Write-Host "Origen(es):"
+    Write-Host (Get-AegisString 'backups.summary_header') -ForegroundColor Cyan
+    Write-Host (Get-AegisString 'backups.summary_mode' $modeDescription)
+    Write-Host (Get-AegisString 'backups.summary_dest' $destinationPath)
+    Write-Host (Get-AegisString 'backups.summary_sources')
     $sourcePaths | ForEach-Object { Write-Host " - $_" }
 
 	if ($Mode -eq 'Move') {
-        Write-Host "`n[ADVERTENCIA EXTREMA] Se selecciono MOVER." -ForegroundColor Red
-        Write-Host "Los archivos se borraran del origen una vez copiados al destino."
-        Write-Host "Asegurate de que el destino sea correcto."
+        Write-Host (Get-AegisString 'backups.warn_move_extreme') -ForegroundColor Red
+        Write-Host (Get-AegisString 'backups.warn_move_detail1')
+        Write-Host (Get-AegisString 'backups.warn_move_detail2')
     }
 
     $verificationType = $VerificationType
     if ($verificationType -eq 'Prompt') {
         Write-Host ""
-        $startLabel = if ($Mode -eq 'Move') { 'Iniciar + Verificacion Rapida OBLIGATORIA' } else { 'Iniciar Operacion' }
+        $startLabel = if ($Mode -eq 'Move') { Get-AegisString 'backups.menu_start_move_required' } else { Get-AegisString 'backups.menu_start_op' }
         $startVal   = if ($Mode -eq 'Move') { 'Fast' } else { 'None' }
         $confirmChoice = [string](Show-AegisConsoleMenu -Items @(
             @{ Value = $startVal; Label = $startLabel; Color = 'Green' }
-            @{ Value = 'Fast';    Label = 'Iniciar + Verificacion Rapida (/L)'; Color = 'Cyan' }
-            @{ Value = 'Deep';    Label = 'Iniciar + Verificacion Hash (LENTO)'; Color = 'Yellow' }
-            @{ Value = 'BACK';    Label = 'Cancelar'; Color = 'Red' }
+            @{ Value = 'Fast';    Label = (Get-AegisString 'backups.menu_start_fast'); Color = 'Cyan' }
+            @{ Value = 'Deep';    Label = (Get-AegisString 'backups.menu_start_deep'); Color = 'Yellow' }
+            @{ Value = 'BACK';    Label = (Get-AegisString 'common.cancel'); Color = 'Red' }
         ) -AllowBack -BackValue 'BACK')
 
         if ($confirmChoice -notin @('None', 'Fast', 'Deep')) { return $null }
@@ -560,11 +560,11 @@ function Invoke-UserDataBackup {
             $sourceDir = Format-AegisRobocopyPath -Path $group.Name
             $fileNames = @($group.Group | ForEach-Object { $_.Name })
             $currentArgs = @($sourceDir, $destClean) + $fileNames + $currentFileArgs + @($logArg)
-            Write-Host "Procesando archivos desde: $sourceDir" -ForegroundColor Gray
+            Write-Host (Get-AegisString 'backups.processing_files_from' $sourceDir) -ForegroundColor Gray
             $proc = Invoke-AegisNativeProcess -FilePath 'robocopy.exe' -ArgumentList $currentArgs -TimeoutSeconds 43200 -ValidExitCodes @(0,1,2,3,4,5,6,7) -StreamOutput -NoThrow
             if (-not $proc.Succeeded) {
                 $operationSucceeded = $false
-                Write-Error "Robocopy fallo con codigo $($proc.ExitCode) al procesar '$sourceDir'."
+                Write-Error (Get-AegisString 'backups.err_robocopy_files' $proc.ExitCode $sourceDir)
             }
         }
     } else {
@@ -583,16 +583,16 @@ function Invoke-UserDataBackup {
             $destinationFolder = Format-AegisRobocopyPath -Path (Join-Path $destinationPath $folderName)
             $sourceClean = Format-AegisRobocopyPath -Path $sourceFolder
             
-            Write-Host "`n[ROBOCOPY] Procesando: $folderName" -ForegroundColor Cyan
+            Write-Host (Get-AegisString 'backups.processing_folder' $folderName) -ForegroundColor Cyan
             $currentArgs = @($sourceClean, $destinationFolder) + $folderArgs + @($logArg)
             
             $proc = Invoke-AegisNativeProcess -FilePath 'robocopy.exe' -ArgumentList $currentArgs -TimeoutSeconds 43200 -ValidExitCodes @(0,1,2,3,4,5,6,7) -StreamOutput -NoThrow
             
             if (-not $proc.Succeeded) {
                 $operationSucceeded = $false
-                Write-Host "   [!] Errores detectados (Cod: $($proc.ExitCode))." -ForegroundColor Red
+                Write-Host (Get-AegisString 'backups.folder_errors' $proc.ExitCode) -ForegroundColor Red
             } else {
-                Write-Host "   -> Completado." -ForegroundColor Green
+                Write-Host (Get-AegisString 'backups.folder_completed') -ForegroundColor Green
             }
         }
     }
@@ -600,10 +600,10 @@ function Invoke-UserDataBackup {
     if (-not $operationSucceeded) {
         Complete-AegisOperationJournal -Journal $journal -Status Failed -Results @('Robocopy reporto codigo >= 8') | Out-Null
         Write-Log -LogLevel ERROR -Message "BACKUP: Robocopy reporto errores; se cancela la verificacion y cualquier borrado de origen."
-        Write-Error "La operacion termino con errores. No se eliminara ningun origen pendiente."
-        Write-Host "Log: $logFile"
-        if (-not $NoPause) { Read-Host "Presiona Enter para volver..." | Out-Null }
-        return [PSCustomObject]@{ Status='Failed'; Message='Robocopy reporto errores. El origen se conservo.'; LogFile=$logFile; Destination=$destinationPath }
+        Write-Error (Get-AegisString 'backups.err_op_ended_errors')
+        Write-Host (Get-AegisString 'backups.log_label' $logFile)
+        if (-not $NoPause) { Read-Host (Get-AegisString 'common.press_enter_back') | Out-Null }
+        return [PSCustomObject]@{ Status='Failed'; Message=(Get-AegisString 'backups.res_robocopy_failed'); LogFile=$logFile; Destination=$destinationPath }
     }
     
     # 7. Verificaciones
@@ -622,22 +622,22 @@ function Invoke-UserDataBackup {
     } catch {
         Complete-AegisOperationJournal -Journal $journal -Status Failed -Results @($_.Exception.Message) | Out-Null
         Write-Log -LogLevel ERROR -Message "BACKUP: Verificacion fallida. $($_.Exception.Message)"
-        Write-Error "La verificacion fallo. El origen se conserva sin cambios."
-        Write-Host "Log: $logFile"
-        if (-not $NoPause) { Read-Host "Presiona Enter para volver..." | Out-Null }
-        return [PSCustomObject]@{ Status='Failed'; Message="La verificacion fallo: $($_.Exception.Message)"; LogFile=$logFile; Destination=$destinationPath }
+        Write-Error (Get-AegisString 'backups.err_verify_failed')
+        Write-Host (Get-AegisString 'backups.log_label' $logFile)
+        if (-not $NoPause) { Read-Host (Get-AegisString 'common.press_enter_back') | Out-Null }
+        return [PSCustomObject]@{ Status='Failed'; Message=(Get-AegisString 'backups.res_verify_failed' $_.Exception.Message); LogFile=$logFile; Destination=$destinationPath }
     }
 
     if ($safeMove) {
-        Write-Host "`n[+] Verificacion correcta. Eliminando origen de forma controlada..." -ForegroundColor Yellow
+        Write-Host (Get-AegisString 'backups.move_cleanup_start') -ForegroundColor Yellow
         try {
             $deletedEntries = Remove-AegisVerifiedMoveSources -SourcePaths $sourcePaths -DestinationPath $destinationPath -BackupType $backupType -VerificationType $verificationType -Confirm:$false
         } catch {
             Complete-AegisOperationJournal -Journal $journal -Status Partial -Results @($_.Exception.Message) | Out-Null
             Write-Log -LogLevel ERROR -Message "BACKUP: Copia verificada, pero no se pudo eliminar todo el origen: $($_.Exception.Message)"
-            Write-Warning "La copia esta verificada, pero algunos elementos del origen no pudieron eliminarse."
-            if (-not $NoPause) { Read-Host "Presiona Enter para volver..." | Out-Null }
-            return [PSCustomObject]@{ Status='Partial'; Message="La copia esta verificada, pero no se pudo retirar todo el origen: $($_.Exception.Message)"; LogFile=$logFile; Destination=$destinationPath }
+            Write-Warning (Get-AegisString 'backups.warn_move_partial')
+            if (-not $NoPause) { Read-Host (Get-AegisString 'common.press_enter_back') | Out-Null }
+            return [PSCustomObject]@{ Status='Partial'; Message=(Get-AegisString 'backups.res_move_partial' $_.Exception.Message); LogFile=$logFile; Destination=$destinationPath }
         }
     }
 
@@ -645,12 +645,12 @@ function Invoke-UserDataBackup {
         [PSCustomObject]@{ Destination=$destinationPath; Verification=$verificationType; Mode=$Mode }
     ) | Out-Null
 
-    Write-Host "`n[FIN] Operacion y verificaciones finalizadas correctamente." -ForegroundColor Green
-    Write-Host "Log: $logFile"
-    if (-not $NoPause) { Read-Host "Presiona Enter para volver..." | Out-Null }
+    Write-Host (Get-AegisString 'backups.op_completed') -ForegroundColor Green
+    Write-Host (Get-AegisString 'backups.log_label' $logFile)
+    if (-not $NoPause) { Read-Host (Get-AegisString 'common.press_enter_back') | Out-Null }
     return [PSCustomObject]@{
         Status = 'Completed'
-        Message = 'Operacion y verificaciones finalizadas correctamente.'
+        Message = Get-AegisString 'backups.res_completed'
         LogFile = $logFile
         Destination = $destinationPath
         Mode = $Mode
@@ -673,7 +673,7 @@ function Show-UserDataBackupMenu {
     $colorText = [System.Drawing.Color]::White
 
     $form = New-Object System.Windows.Forms.Form
-    $form.Text = 'Aegis Phoenix - Respaldo de datos de usuario'
+    $form.Text = Get-AegisString 'backups.form_title'
     $form.Size = New-Object System.Drawing.Size(1040, 760)
     $form.StartPosition = 'CenterScreen'
     $form.FormBorderStyle = 'FixedDialog'
@@ -684,7 +684,7 @@ function Show-UserDataBackupMenu {
     $form.Font = New-Object System.Drawing.Font('Segoe UI', 9)
 
     $lblTitle = New-Object System.Windows.Forms.Label
-    $lblTitle.Text = 'CENTRO DE RESPALDO DE DATOS'
+    $lblTitle.Text = Get-AegisString 'backups.lbl_title'
     $lblTitle.Location = New-Object System.Drawing.Point(20, 15)
     $lblTitle.AutoSize = $true
     $lblTitle.Font = New-Object System.Drawing.Font('Segoe UI', 17, [System.Drawing.FontStyle]::Bold)
@@ -692,14 +692,14 @@ function Show-UserDataBackupMenu {
     $form.Controls.Add($lblTitle)
 
     $lblSubtitle = New-Object System.Windows.Forms.Label
-    $lblSubtitle.Text = 'Selecciona origen, destino, modo y verificacion antes de iniciar Robocopy.'
+    $lblSubtitle.Text = Get-AegisString 'backups.lbl_subtitle'
     $lblSubtitle.Location = New-Object System.Drawing.Point(23, 50)
     $lblSubtitle.AutoSize = $true
     $lblSubtitle.ForeColor = [System.Drawing.Color]::Silver
     $form.Controls.Add($lblSubtitle)
 
     $grpSources = New-Object System.Windows.Forms.GroupBox
-    $grpSources.Text = '1. Origen del respaldo'
+    $grpSources.Text = Get-AegisString 'backups.grp_sources'
     $grpSources.Location = New-Object System.Drawing.Point(20, 82)
     $grpSources.Size = New-Object System.Drawing.Size(650, 360)
     $grpSources.ForeColor = [System.Drawing.Color]::LightGray
@@ -732,27 +732,27 @@ function Show-UserDataBackupMenu {
 
     $colSelected = New-Object System.Windows.Forms.DataGridViewCheckBoxColumn
     $colSelected.Name = 'Selected'
-    $colSelected.HeaderText = 'X'
+    $colSelected.HeaderText = Get-AegisString 'backups.col_selected'
     $colSelected.Width = 35
     $grid.Columns.Add($colSelected) | Out-Null
 
     $colName = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
     $colName.Name = 'Name'
-    $colName.HeaderText = 'Nombre'
+    $colName.HeaderText = Get-AegisString 'backups.col_name'
     $colName.Width = 130
     $colName.ReadOnly = $true
     $grid.Columns.Add($colName) | Out-Null
 
     $colType = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
     $colType.Name = 'Type'
-    $colType.HeaderText = 'Tipo'
+    $colType.HeaderText = Get-AegisString 'backups.col_type'
     $colType.Width = 105
     $colType.ReadOnly = $true
     $grid.Columns.Add($colType) | Out-Null
 
     $colPath = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
     $colPath.Name = 'Path'
-    $colPath.HeaderText = 'Ruta'
+    $colPath.HeaderText = Get-AegisString 'backups.col_path'
     $colPath.Width = 325
     $colPath.ReadOnly = $true
     $grid.Columns.Add($colPath) | Out-Null
@@ -773,35 +773,35 @@ function Show-UserDataBackupMenu {
     }
 
     $btnProfile = New-Object System.Windows.Forms.Button
-    $btnProfile.Text = 'Perfil predeterminado'
+    $btnProfile.Text = Get-AegisString 'backups.btn_profile'
     $btnProfile.Location = New-Object System.Drawing.Point(15, 307)
     $btnProfile.Size = New-Object System.Drawing.Size(145, 34)
     & $styleButton $btnProfile $colorAccent
     $grpSources.Controls.Add($btnProfile)
 
     $btnAddFolder = New-Object System.Windows.Forms.Button
-    $btnAddFolder.Text = 'Agregar carpeta'
+    $btnAddFolder.Text = Get-AegisString 'backups.btn_add_folder'
     $btnAddFolder.Location = New-Object System.Drawing.Point(170, 307)
     $btnAddFolder.Size = New-Object System.Drawing.Size(135, 34)
     & $styleButton $btnAddFolder $colorControl
     $grpSources.Controls.Add($btnAddFolder)
 
     $btnAddFiles = New-Object System.Windows.Forms.Button
-    $btnAddFiles.Text = 'Agregar archivos'
+    $btnAddFiles.Text = Get-AegisString 'backups.btn_add_files'
     $btnAddFiles.Location = New-Object System.Drawing.Point(315, 307)
     $btnAddFiles.Size = New-Object System.Drawing.Size(135, 34)
     & $styleButton $btnAddFiles $colorControl
     $grpSources.Controls.Add($btnAddFiles)
 
     $btnRemove = New-Object System.Windows.Forms.Button
-    $btnRemove.Text = 'Quitar seleccion'
+    $btnRemove.Text = Get-AegisString 'backups.btn_remove'
     $btnRemove.Location = New-Object System.Drawing.Point(460, 307)
     $btnRemove.Size = New-Object System.Drawing.Size(160, 34)
     & $styleButton $btnRemove ([System.Drawing.Color]::FromArgb(90, 50, 50))
     $grpSources.Controls.Add($btnRemove)
 
     $grpMode = New-Object System.Windows.Forms.GroupBox
-    $grpMode.Text = '2. Modo de operacion'
+    $grpMode.Text = Get-AegisString 'backups.grp_mode'
     $grpMode.Location = New-Object System.Drawing.Point(685, 82)
     $grpMode.Size = New-Object System.Drawing.Size(320, 205)
     $grpMode.ForeColor = [System.Drawing.Color]::LightGray
@@ -809,7 +809,7 @@ function Show-UserDataBackupMenu {
     $form.Controls.Add($grpMode)
 
     $rbCopy = New-Object System.Windows.Forms.RadioButton
-    $rbCopy.Text = 'Copia incremental (recomendado)'
+    $rbCopy.Text = Get-AegisString 'backups.rb_copy'
     $rbCopy.Location = New-Object System.Drawing.Point(18, 30)
     $rbCopy.AutoSize = $true
     $rbCopy.Checked = $true
@@ -817,28 +817,28 @@ function Show-UserDataBackupMenu {
     $grpMode.Controls.Add($rbCopy)
 
     $rbMirror = New-Object System.Windows.Forms.RadioButton
-    $rbMirror.Text = 'Espejo (elimina extras del destino)'
+    $rbMirror.Text = Get-AegisString 'backups.rb_mirror'
     $rbMirror.Location = New-Object System.Drawing.Point(18, 64)
     $rbMirror.AutoSize = $true
     $rbMirror.ForeColor = [System.Drawing.Color]::Orange
     $grpMode.Controls.Add($rbMirror)
 
     $rbMove = New-Object System.Windows.Forms.RadioButton
-    $rbMove.Text = 'Mover (elimina el origen verificado)'
+    $rbMove.Text = Get-AegisString 'backups.rb_move'
     $rbMove.Location = New-Object System.Drawing.Point(18, 98)
     $rbMove.AutoSize = $true
     $rbMove.ForeColor = [System.Drawing.Color]::Salmon
     $grpMode.Controls.Add($rbMove)
 
     $lblModeInfo = New-Object System.Windows.Forms.Label
-    $lblModeInfo.Text = 'Copia archivos nuevos o modificados sin borrar datos del destino.'
+    $lblModeInfo.Text = Get-AegisString 'backups.mode_info_copy'
     $lblModeInfo.Location = New-Object System.Drawing.Point(18, 136)
     $lblModeInfo.Size = New-Object System.Drawing.Size(285, 52)
     $lblModeInfo.ForeColor = [System.Drawing.Color]::Silver
     $grpMode.Controls.Add($lblModeInfo)
 
     $grpVerify = New-Object System.Windows.Forms.GroupBox
-    $grpVerify.Text = '3. Verificacion'
+    $grpVerify.Text = Get-AegisString 'backups.grp_verify'
     $grpVerify.Location = New-Object System.Drawing.Point(685, 299)
     $grpVerify.Size = New-Object System.Drawing.Size(320, 143)
     $grpVerify.ForeColor = [System.Drawing.Color]::LightGray
@@ -846,13 +846,13 @@ function Show-UserDataBackupMenu {
     $form.Controls.Add($grpVerify)
 
     $rbVerifyNone = New-Object System.Windows.Forms.RadioButton
-    $rbVerifyNone.Text = 'Sin verificacion adicional'
+    $rbVerifyNone.Text = Get-AegisString 'backups.rb_verify_none'
     $rbVerifyNone.Location = New-Object System.Drawing.Point(18, 27)
     $rbVerifyNone.AutoSize = $true
     $grpVerify.Controls.Add($rbVerifyNone)
 
     $rbVerifyFast = New-Object System.Windows.Forms.RadioButton
-    $rbVerifyFast.Text = 'Rapida con Robocopy /L'
+    $rbVerifyFast.Text = Get-AegisString 'backups.rb_verify_fast'
     $rbVerifyFast.Location = New-Object System.Drawing.Point(18, 57)
     $rbVerifyFast.AutoSize = $true
     $rbVerifyFast.Checked = $true
@@ -860,21 +860,21 @@ function Show-UserDataBackupMenu {
     $grpVerify.Controls.Add($rbVerifyFast)
 
     $rbVerifyDeep = New-Object System.Windows.Forms.RadioButton
-    $rbVerifyDeep.Text = 'Profunda SHA-256 (lenta)'
+    $rbVerifyDeep.Text = Get-AegisString 'backups.rb_verify_deep'
     $rbVerifyDeep.Location = New-Object System.Drawing.Point(18, 87)
     $rbVerifyDeep.AutoSize = $true
     $rbVerifyDeep.ForeColor = [System.Drawing.Color]::Khaki
     $grpVerify.Controls.Add($rbVerifyDeep)
 
     $lblVerifyInfo = New-Object System.Windows.Forms.Label
-    $lblVerifyInfo.Text = 'Mover siempre exige verificacion.'
+    $lblVerifyInfo.Text = Get-AegisString 'backups.lbl_verify_info'
     $lblVerifyInfo.Location = New-Object System.Drawing.Point(18, 113)
     $lblVerifyInfo.AutoSize = $true
     $lblVerifyInfo.ForeColor = [System.Drawing.Color]::Gray
     $grpVerify.Controls.Add($lblVerifyInfo)
 
     $grpDestination = New-Object System.Windows.Forms.GroupBox
-    $grpDestination.Text = '4. Destino'
+    $grpDestination.Text = Get-AegisString 'backups.grp_destination'
     $grpDestination.Location = New-Object System.Drawing.Point(20, 455)
     $grpDestination.Size = New-Object System.Drawing.Size(985, 82)
     $grpDestination.ForeColor = [System.Drawing.Color]::LightGray
@@ -890,7 +890,7 @@ function Show-UserDataBackupMenu {
     $grpDestination.Controls.Add($txtDestination)
 
     $btnDestination = New-Object System.Windows.Forms.Button
-    $btnDestination.Text = 'Examinar...'
+    $btnDestination.Text = Get-AegisString 'backups.btn_browse'
     $btnDestination.Location = New-Object System.Drawing.Point(820, 27)
     $btnDestination.Size = New-Object System.Drawing.Size(145, 32)
     & $styleButton $btnDestination $colorControl
@@ -907,21 +907,21 @@ function Show-UserDataBackupMenu {
     $form.Controls.Add($txtSummary)
 
     $btnLogs = New-Object System.Windows.Forms.Button
-    $btnLogs.Text = 'ABRIR LOGS'
+    $btnLogs.Text = Get-AegisString 'backups.btn_logs'
     $btnLogs.Location = New-Object System.Drawing.Point(20, 650)
     $btnLogs.Size = New-Object System.Drawing.Size(130, 38)
     & $styleButton $btnLogs $colorControl
     $form.Controls.Add($btnLogs)
 
     $btnRelocate = New-Object System.Windows.Forms.Button
-    $btnRelocate.Text = 'REUBICAR CARPETAS'
+    $btnRelocate.Text = Get-AegisString 'backups.btn_relocate'
     $btnRelocate.Location = New-Object System.Drawing.Point(165, 650)
     $btnRelocate.Size = New-Object System.Drawing.Size(175, 38)
     & $styleButton $btnRelocate ([System.Drawing.Color]::FromArgb(80, 65, 35))
     $form.Controls.Add($btnRelocate)
 
     $btnCancel = New-Object System.Windows.Forms.Button
-    $btnCancel.Text = 'CANCELAR'
+    $btnCancel.Text = Get-AegisString 'backups.btn_cancel'
     $btnCancel.Location = New-Object System.Drawing.Point(715, 650)
     $btnCancel.Size = New-Object System.Drawing.Size(130, 38)
     & $styleButton $btnCancel ([System.Drawing.Color]::FromArgb(75, 55, 55))
@@ -929,7 +929,7 @@ function Show-UserDataBackupMenu {
     $form.Controls.Add($btnCancel)
 
     $btnStart = New-Object System.Windows.Forms.Button
-    $btnStart.Text = 'INICIAR RESPALDO'
+    $btnStart.Text = Get-AegisString 'backups.btn_start'
     $btnStart.Location = New-Object System.Drawing.Point(855, 650)
     $btnStart.Size = New-Object System.Drawing.Size(150, 38)
     & $styleButton $btnStart ([System.Drawing.Color]::FromArgb(0, 125, 90))
@@ -939,9 +939,9 @@ function Show-UserDataBackupMenu {
     $form.CancelButton = $btnCancel
 
     $toolTip = New-Object System.Windows.Forms.ToolTip
-    $toolTip.SetToolTip($rbMirror, 'Solo esta disponible para carpetas. Elimina del destino los elementos que ya no existan en el origen.')
-    $toolTip.SetToolTip($rbMove, 'Primero copia, despues verifica y solo entonces elimina los archivos del origen.')
-    $toolTip.SetToolTip($rbVerifyDeep, 'Compara el hash SHA-256 de cada archivo. Es la opcion mas lenta y rigurosa.')
+    $toolTip.SetToolTip($rbMirror, (Get-AegisString 'backups.tip_mirror'))
+    $toolTip.SetToolTip($rbMove, (Get-AegisString 'backups.tip_move'))
+    $toolTip.SetToolTip($rbVerifyDeep, (Get-AegisString 'backups.tip_verify_deep'))
 
     $getSelectedPaths = {
         $paths = [System.Collections.Generic.List[string]]::new()
@@ -962,35 +962,35 @@ function Show-UserDataBackupMenu {
         if ($rbMove.Checked) {
             $rbVerifyNone.Enabled = $false
             if ($rbVerifyNone.Checked) { $rbVerifyFast.Checked = $true }
-            $lblModeInfo.Text = 'Copia, verifica y despues elimina cada archivo del origen de forma controlada.'
+            $lblModeInfo.Text = Get-AegisString 'backups.mode_info_move'
             $lblModeInfo.ForeColor = [System.Drawing.Color]::Salmon
         } elseif ($rbMirror.Checked) {
             $rbVerifyNone.Enabled = $true
-            $lblModeInfo.Text = 'Iguala cada carpeta de destino al origen y elimina elementos extra del destino.'
+            $lblModeInfo.Text = Get-AegisString 'backups.mode_info_mirror'
             $lblModeInfo.ForeColor = [System.Drawing.Color]::Orange
         } else {
             $rbVerifyNone.Enabled = $true
-            $lblModeInfo.Text = 'Copia archivos nuevos o modificados sin borrar datos del destino.'
+            $lblModeInfo.Text = Get-AegisString 'backups.mode_info_copy'
             $lblModeInfo.ForeColor = [System.Drawing.Color]::Silver
         }
 
-        $modeText = if ($rbMove.Checked) { 'Mover' } elseif ($rbMirror.Checked) { 'Espejo' } else { 'Copia incremental' }
-        $verifyText = if ($rbVerifyDeep.Checked) { 'SHA-256 profunda' } elseif ($rbVerifyFast.Checked) { 'Rapida /L' } else { 'Sin verificacion adicional' }
-        $destinationText = if ([string]::IsNullOrWhiteSpace($txtDestination.Text)) { '(sin seleccionar)' } else { $txtDestination.Text }
-        $sourceKindText = if ($containsFiles) { 'archivos' } else { 'carpetas' }
-        $txtSummary.Text = "Seleccionados: $selectedCount $sourceKindText`r`nModo: $modeText | Verificacion: $verifyText`r`nDestino: $destinationText"
+        $modeText = if ($rbMove.Checked) { Get-AegisString 'backups.mode_short_move' } elseif ($rbMirror.Checked) { Get-AegisString 'backups.mode_short_mirror' } else { Get-AegisString 'backups.mode_short_copy' }
+        $verifyText = if ($rbVerifyDeep.Checked) { Get-AegisString 'backups.verify_short_deep' } elseif ($rbVerifyFast.Checked) { Get-AegisString 'backups.verify_short_fast' } else { Get-AegisString 'backups.verify_short_none' }
+        $destinationText = if ([string]::IsNullOrWhiteSpace($txtDestination.Text)) { Get-AegisString 'backups.dest_unselected' } else { $txtDestination.Text }
+        $sourceKindText = if ($containsFiles) { Get-AegisString 'backups.kind_files' } else { Get-AegisString 'backups.kind_folders' }
+        $txtSummary.Text = Get-AegisString 'backups.gui_summary' $selectedCount $sourceKindText $modeText $verifyText $destinationText
     }
 
     $loadProfile = {
         $grid.Rows.Clear()
         foreach ($folder in @(Get-AegisKnownUserBackupFolders)) {
-            $rowIndex = $grid.Rows.Add($folder.Exists, $folder.Name, 'Perfil', $folder.Path)
+            $rowIndex = $grid.Rows.Add($folder.Exists, $folder.Name, (Get-AegisString 'backups.type_profile'), $folder.Path)
             $row = $grid.Rows[$rowIndex]
             $row.Tag = 'Folders'
             if (-not $folder.Exists) {
                 $row.Cells['Selected'].ReadOnly = $true
                 $row.DefaultCellStyle.ForeColor = [System.Drawing.Color]::Gray
-                $row.Cells['Type'].Value = 'No disponible'
+                $row.Cells['Type'].Value = Get-AegisString 'backups.type_unavailable'
             }
         }
         & $updateSummary
@@ -1001,14 +1001,14 @@ function Show-UserDataBackupMenu {
     $btnAddFolder.Add_Click({
         $containsFiles = @($grid.Rows | Where-Object { $_.Tag -eq 'Files' }).Count -gt 0
         if ($containsFiles) {
-            $answer = [System.Windows.Forms.MessageBox]::Show('La seleccion actual contiene archivos. Para evitar mezclar tipos se reemplazara por carpetas. Continuar?', 'Cambiar tipo de origen', [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Question)
+            $answer = [System.Windows.Forms.MessageBox]::Show((Get-AegisString 'backups.msg_replace_with_folders'), (Get-AegisString 'backups.title_change_source_type'), [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Question)
             if ($answer -ne [System.Windows.Forms.DialogResult]::Yes) { return }
             $grid.Rows.Clear()
         }
         $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
         $selectedPath = $null
         try {
-            $dialog.Description = 'Selecciona una carpeta de origen'
+            $dialog.Description = Get-AegisString 'backups.dlg_pick_folder'
             if ($dialog.ShowDialog($form) -ne [System.Windows.Forms.DialogResult]::OK) { return }
             $selectedPath = $dialog.SelectedPath
         } finally { $dialog.Dispose() }
@@ -1017,7 +1017,7 @@ function Show-UserDataBackupMenu {
         if (-not $duplicate) {
             $displayName = Split-Path $fullPath -Leaf
             if ([string]::IsNullOrWhiteSpace($displayName)) { $displayName = $fullPath }
-            $rowIndex = $grid.Rows.Add($true, $displayName, 'Carpeta', $fullPath)
+            $rowIndex = $grid.Rows.Add($true, $displayName, (Get-AegisString 'backups.type_folder'), $fullPath)
             $grid.Rows[$rowIndex].Tag = 'Folders'
         }
         & $updateSummary
@@ -1026,15 +1026,15 @@ function Show-UserDataBackupMenu {
     $btnAddFiles.Add_Click({
         $containsFolders = @($grid.Rows | Where-Object { $_.Tag -eq 'Folders' }).Count -gt 0
         if ($containsFolders) {
-            $answer = [System.Windows.Forms.MessageBox]::Show('La seleccion actual contiene carpetas. Para evitar mezclar tipos se reemplazara por archivos. Continuar?', 'Cambiar tipo de origen', [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Question)
+            $answer = [System.Windows.Forms.MessageBox]::Show((Get-AegisString 'backups.msg_replace_with_files'), (Get-AegisString 'backups.title_change_source_type'), [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Question)
             if ($answer -ne [System.Windows.Forms.DialogResult]::Yes) { return }
             $grid.Rows.Clear()
         }
         $dialog = New-Object System.Windows.Forms.OpenFileDialog
         $pickedFiles = @()
         try {
-            $dialog.Title = 'Selecciona uno o varios archivos de origen'
-            $dialog.Filter = 'Todos los archivos (*.*)|*.*'
+            $dialog.Title = Get-AegisString 'backups.dlg_pick_files'
+            $dialog.Filter = Get-AegisString 'common.all_files_filter'
             $dialog.Multiselect = $true
             $dialog.CheckFileExists = $true
             if ($dialog.ShowDialog($form) -ne [System.Windows.Forms.DialogResult]::OK) { return }
@@ -1044,7 +1044,7 @@ function Show-UserDataBackupMenu {
             $fullPath = (Get-Item -LiteralPath $filePath -ErrorAction Stop).FullName
             $duplicate = @($grid.Rows | Where-Object { ([string]$_.Cells['Path'].Value).Equals($fullPath, [StringComparison]::OrdinalIgnoreCase) }).Count -gt 0
             if (-not $duplicate) {
-                $rowIndex = $grid.Rows.Add($true, (Split-Path $fullPath -Leaf), 'Archivo', $fullPath)
+                $rowIndex = $grid.Rows.Add($true, (Split-Path $fullPath -Leaf), (Get-AegisString 'backups.type_file'), $fullPath)
                 $grid.Rows[$rowIndex].Tag = 'Files'
             }
         }
@@ -1061,7 +1061,7 @@ function Show-UserDataBackupMenu {
     $btnDestination.Add_Click({
         $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
         try {
-            $dialog.Description = 'Selecciona la carpeta de destino del respaldo'
+            $dialog.Description = Get-AegisString 'backups.dlg_pick_dest'
             if ($dialog.ShowDialog($form) -eq [System.Windows.Forms.DialogResult]::OK) {
                 $txtDestination.Text = $dialog.SelectedPath
                 & $updateSummary
@@ -1093,11 +1093,11 @@ function Show-UserDataBackupMenu {
         $grid.EndEdit()
         $selectedPaths = @(& $getSelectedPaths)
         if ($selectedPaths.Count -eq 0) {
-            [System.Windows.Forms.MessageBox]::Show('Selecciona al menos una carpeta o archivo valido.', 'Origen requerido', 0, 48) | Out-Null
+            [System.Windows.Forms.MessageBox]::Show((Get-AegisString 'backups.msg_source_required'), (Get-AegisString 'backups.title_source_required'), 0, 48) | Out-Null
             return
         }
         if ([string]::IsNullOrWhiteSpace($txtDestination.Text) -or -not (Test-Path -LiteralPath $txtDestination.Text -PathType Container)) {
-            [System.Windows.Forms.MessageBox]::Show('Selecciona una carpeta de destino existente.', 'Destino requerido', 0, 48) | Out-Null
+            [System.Windows.Forms.MessageBox]::Show((Get-AegisString 'backups.msg_dest_required'), (Get-AegisString 'backups.title_dest_required'), 0, 48) | Out-Null
             return
         }
 
@@ -1105,11 +1105,11 @@ function Show-UserDataBackupMenu {
         $verification = if ($rbVerifyDeep.Checked) { 'Deep' } elseif ($rbVerifyFast.Checked) { 'Fast' } else { 'None' }
 
         if ($mode -eq 'Mirror') {
-            $answer = [System.Windows.Forms.MessageBox]::Show("El modo ESPEJO eliminara del destino los archivos que no existan en el origen.`n`nConfirma que el destino es correcto.", 'Confirmar espejo', [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning)
+            $answer = [System.Windows.Forms.MessageBox]::Show((Get-AegisString 'backups.msg_confirm_mirror'), (Get-AegisString 'backups.title_confirm_mirror'), [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning)
             if ($answer -ne [System.Windows.Forms.DialogResult]::Yes) { return }
         }
         if ($mode -eq 'Move') {
-            $answer = [System.Windows.Forms.MessageBox]::Show("El modo MOVER eliminara del origen cada archivo despues de copiarlo y verificarlo.`n`n¿Deseas continuar?", 'Confirmar movimiento', [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning)
+            $answer = [System.Windows.Forms.MessageBox]::Show((Get-AegisString 'backups.msg_confirm_move'), (Get-AegisString 'backups.title_confirm_move'), [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning)
             if ($answer -ne [System.Windows.Forms.DialogResult]::Yes) { return }
         }
 
@@ -1117,7 +1117,7 @@ function Show-UserDataBackupMenu {
         $destinationDrive = Split-Path $destinationFull -Qualifier -ErrorAction SilentlyContinue
         $sourceDrives = @($selectedPaths | ForEach-Object { Split-Path $_ -Qualifier -ErrorAction SilentlyContinue } | Where-Object { $_ } | Select-Object -Unique)
         if ($destinationDrive -and @($sourceDrives | Where-Object { $_ -eq $destinationDrive }).Count -gt 0) {
-            $answer = [System.Windows.Forms.MessageBox]::Show("El origen y el destino comparten el volumen $destinationDrive. Este respaldo no protege contra una falla de esa unidad.`n`n¿Continuar de todos modos?", 'Mismo volumen', [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning)
+            $answer = [System.Windows.Forms.MessageBox]::Show((Get-AegisString 'backups.msg_same_volume' $destinationDrive), (Get-AegisString 'backups.title_same_volume'), [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning)
             if ($answer -ne [System.Windows.Forms.DialogResult]::Yes) { return }
         }
 
@@ -1126,7 +1126,7 @@ function Show-UserDataBackupMenu {
             $volume = Get-Volume -ErrorAction Stop | Where-Object { ($_.DriveLetter + ':') -eq $destinationDrive } | Select-Object -First 1
             if (-not $volume -or $null -eq $volume.SizeRemaining) { throw 'Espacio no disponible.' }
         } catch {
-            $answer = [System.Windows.Forms.MessageBox]::Show("No se pudo determinar el espacio libre del destino (por ejemplo, una ruta de red).`n`n¿Continuar sin validar el espacio disponible?", 'Espacio desconocido', [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning)
+            $answer = [System.Windows.Forms.MessageBox]::Show((Get-AegisString 'backups.msg_unknown_space'), (Get-AegisString 'backups.title_unknown_space'), [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning)
             if ($answer -ne [System.Windows.Forms.DialogResult]::Yes) { return }
             $allowUnknownSpace = $true
         }
@@ -1154,7 +1154,7 @@ function Show-UserDataBackupMenu {
 
     Write-Log -LogLevel INFO -Message "BACKUP GUI: $($configuration.SourcePaths.Count) origen(es), modo $($configuration.Mode), verificacion $($configuration.Verification)."
     Clear-Host
-    Write-Host 'La configuracion grafica fue validada. La salida de Robocopy se mostrara en esta consola.' -ForegroundColor Cyan
+    Write-Host (Get-AegisString 'backups.gui_validated') -ForegroundColor Cyan
 
     try {
         $result = Invoke-UserDataBackup -Mode $configuration.Mode -CustomSourcePath $configuration.SourcePaths `
@@ -1162,15 +1162,15 @@ function Show-UserDataBackupMenu {
             -SkipSameVolumePrompt -AllowUnknownDestinationSpace:$configuration.AllowUnknownSpace -NoPause
 
         if (-not $result) { return }
-        $message = "$($result.Message)`n`nDestino: $($result.Destination)"
-        if ($result.LogFile) { $message += "`nLog: $($result.LogFile)" }
+        $message = Get-AegisString 'backups.gui_result_msg' $result.Message $result.Destination
+        if ($result.LogFile) { $message += (Get-AegisString 'backups.gui_result_log' $result.LogFile) }
         switch ($result.Status) {
-            'Completed' { [System.Windows.Forms.MessageBox]::Show($message, 'Respaldo completado', 0, 64) | Out-Null }
-            'Partial' { [System.Windows.Forms.MessageBox]::Show($message, 'Respaldo parcial', 0, 48) | Out-Null }
-            default { [System.Windows.Forms.MessageBox]::Show($message, 'Error en el respaldo', 0, 16) | Out-Null }
+            'Completed' { [System.Windows.Forms.MessageBox]::Show($message, (Get-AegisString 'backups.title_completed'), 0, 64) | Out-Null }
+            'Partial' { [System.Windows.Forms.MessageBox]::Show($message, (Get-AegisString 'backups.title_partial'), 0, 48) | Out-Null }
+            default { [System.Windows.Forms.MessageBox]::Show($message, (Get-AegisString 'backups.title_error'), 0, 16) | Out-Null }
         }
     } catch {
         Write-Log -LogLevel ERROR -Message "BACKUP GUI: $($_.Exception.Message)"
-        [System.Windows.Forms.MessageBox]::Show("No se pudo iniciar o completar el respaldo:`n`n$($_.Exception.Message)", 'Error en el respaldo', 0, 16) | Out-Null
+        [System.Windows.Forms.MessageBox]::Show((Get-AegisString 'backups.msg_gui_error' $_.Exception.Message), (Get-AegisString 'backups.title_error'), 0, 16) | Out-Null
     }
 }

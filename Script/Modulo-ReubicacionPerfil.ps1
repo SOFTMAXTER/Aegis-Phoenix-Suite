@@ -73,19 +73,19 @@ function Remove-AegisVerifiedRelocationSources {
         $relativePath = $sourceFile.FullName.Substring($sourceRoot.Length).TrimStart('\')
         $targetPath = Join-Path $destinationRoot $relativePath
         $targetFile = Get-Item -LiteralPath $targetPath -ErrorAction Stop
-        if ($targetFile.Length -ne $sourceFile.Length) { throw "Tamano distinto en '$relativePath'." }
+        if ($targetFile.Length -ne $sourceFile.Length) { throw (Get-AegisString 'profile.err_size_mismatch' $relativePath) }
         if ($VerificationType -eq 'Deep') {
             $sourceHash = (Get-FileHash -LiteralPath $sourceFile.FullName -Algorithm SHA256 -ErrorAction Stop).Hash
             $targetHash = (Get-FileHash -LiteralPath $targetFile.FullName -Algorithm SHA256 -ErrorAction Stop).Hash
-            if ($sourceHash -ne $targetHash) { throw "Hash distinto en '$relativePath'." }
+            if ($sourceHash -ne $targetHash) { throw (Get-AegisString 'profile.err_hash_mismatch' $relativePath) }
         } elseif ([math]::Abs(($sourceFile.LastWriteTimeUtc - $targetFile.LastWriteTimeUtc).TotalSeconds) -gt 2) {
-            throw "Fecha de modificacion distinta en '$relativePath'."
+            throw (Get-AegisString 'profile.err_mtime_mismatch' $relativePath)
         }
         $validated.Add([PSCustomObject]@{ Source=$sourceFile.FullName; Destination=$targetFile.FullName })
     }
 
     foreach ($entry in $validated) {
-        if ($PSCmdlet.ShouldProcess($entry.Source, 'Eliminar archivo de origen verificado')) {
+        if ($PSCmdlet.ShouldProcess($entry.Source, (Get-AegisString 'profile.should_remove_verified'))) {
             Remove-Item -LiteralPath $entry.Source -Force -ErrorAction Stop
         }
     }
@@ -109,12 +109,12 @@ function Get-AegisUserFolderRelocationInfo {
 
     $registryPath = 'Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders'
     $definitions = @(
-        [PSCustomObject]@{ Name='Escritorio'; RegValue='Desktop'; DefaultName='Desktop' }
-        [PSCustomObject]@{ Name='Documentos'; RegValue='Personal'; DefaultName='Documents' }
-        [PSCustomObject]@{ Name='Descargas'; RegValue='{374DE290-123F-4565-9164-39C4925E467B}'; DefaultName='Downloads' }
-        [PSCustomObject]@{ Name='Imagenes'; RegValue='My Pictures'; DefaultName='Pictures' }
-        [PSCustomObject]@{ Name='Musica'; RegValue='My Music'; DefaultName='Music' }
-        [PSCustomObject]@{ Name='Videos'; RegValue='My Video'; DefaultName='Videos' }
+        [PSCustomObject]@{ Name='Escritorio'; DisplayName=(Get-AegisString 'profile.folder_desktop'); RegValue='Desktop'; DefaultName='Desktop' }
+        [PSCustomObject]@{ Name='Documentos'; DisplayName=(Get-AegisString 'profile.folder_documents'); RegValue='Personal'; DefaultName='Documents' }
+        [PSCustomObject]@{ Name='Descargas'; DisplayName=(Get-AegisString 'profile.folder_downloads'); RegValue='{374DE290-123F-4565-9164-39C4925E467B}'; DefaultName='Downloads' }
+        [PSCustomObject]@{ Name='Imagenes'; DisplayName=(Get-AegisString 'profile.folder_pictures'); RegValue='My Pictures'; DefaultName='Pictures' }
+        [PSCustomObject]@{ Name='Musica'; DisplayName=(Get-AegisString 'profile.folder_music'); RegValue='My Music'; DefaultName='Music' }
+        [PSCustomObject]@{ Name='Videos'; DisplayName=(Get-AegisString 'profile.folder_videos'); RegValue='My Video'; DefaultName='Videos' }
     )
 
     foreach ($definition in $definitions) {
@@ -131,6 +131,7 @@ function Get-AegisUserFolderRelocationInfo {
 
         [PSCustomObject]@{
             Name = $definition.Name
+            DisplayName = $definition.DisplayName
             RegValue = $definition.RegValue
             DefaultName = $definition.DefaultName
             CurrentPath = $currentPath
@@ -150,7 +151,7 @@ function Show-UserProfileRelocationDialog {
     $colorText = [System.Drawing.Color]::White
 
     $form = New-Object System.Windows.Forms.Form
-    $form.Text = 'Aegis Phoenix - Reubicar carpetas de usuario'
+    $form.Text = Get-AegisString 'profile.form_title'
     $form.Size = New-Object System.Drawing.Size(1000, 720)
     $form.StartPosition = 'CenterScreen'
     $form.FormBorderStyle = 'FixedDialog'
@@ -160,7 +161,7 @@ function Show-UserProfileRelocationDialog {
     $form.Font = New-Object System.Drawing.Font('Segoe UI', 9)
 
     $lblTitle = New-Object System.Windows.Forms.Label
-    $lblTitle.Text = 'REUBICAR CARPETAS CONOCIDAS DE WINDOWS'
+    $lblTitle.Text = Get-AegisString 'profile.lbl_title'
     $lblTitle.Location = New-Object System.Drawing.Point(20, 14)
     $lblTitle.AutoSize = $true
     $lblTitle.Font = New-Object System.Drawing.Font('Segoe UI', 16, [System.Drawing.FontStyle]::Bold)
@@ -168,7 +169,7 @@ function Show-UserProfileRelocationDialog {
     $form.Controls.Add($lblTitle)
 
     $lblWarning = New-Object System.Windows.Forms.Label
-    $lblWarning.Text = 'Esta operacion puede mover los datos y actualizar las rutas del Registro. Las carpetas administradas por OneDrive se bloquean por seguridad.'
+    $lblWarning.Text = Get-AegisString 'profile.lbl_warning'
     $lblWarning.Location = New-Object System.Drawing.Point(23, 49)
     $lblWarning.Size = New-Object System.Drawing.Size(940, 38)
     $lblWarning.ForeColor = [System.Drawing.Color]::Khaki
@@ -204,41 +205,41 @@ function Show-UserProfileRelocationDialog {
 
     $colSelected = New-Object System.Windows.Forms.DataGridViewCheckBoxColumn
     $colSelected.Name = 'Selected'
-    $colSelected.HeaderText = 'X'
+    $colSelected.HeaderText = Get-AegisString 'profile.col_selected'
     $colSelected.Width = 35
     $grid.Columns.Add($colSelected) | Out-Null
 
     $colName = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
     $colName.Name = 'Name'
-    $colName.HeaderText = 'Carpeta'
+    $colName.HeaderText = Get-AegisString 'profile.col_name'
     $colName.Width = 110
     $colName.ReadOnly = $true
     $grid.Columns.Add($colName) | Out-Null
 
     $colCurrent = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
     $colCurrent.Name = 'CurrentPath'
-    $colCurrent.HeaderText = 'Ruta actual'
+    $colCurrent.HeaderText = Get-AegisString 'profile.col_current'
     $colCurrent.Width = 330
     $colCurrent.ReadOnly = $true
     $grid.Columns.Add($colCurrent) | Out-Null
 
     $colTarget = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
     $colTarget.Name = 'TargetPath'
-    $colTarget.HeaderText = 'Nueva ruta'
+    $colTarget.HeaderText = Get-AegisString 'profile.col_target'
     $colTarget.Width = 330
     $colTarget.ReadOnly = $true
     $grid.Columns.Add($colTarget) | Out-Null
 
     $colStatus = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
     $colStatus.Name = 'Status'
-    $colStatus.HeaderText = 'Estado'
+    $colStatus.HeaderText = Get-AegisString 'profile.col_status'
     $colStatus.Width = 130
     $colStatus.ReadOnly = $true
     $grid.Columns.Add($colStatus) | Out-Null
     $form.Controls.Add($grid)
 
     $btnSelectAll = New-Object System.Windows.Forms.Button
-    $btnSelectAll.Text = 'Seleccionar libres'
+    $btnSelectAll.Text = Get-AegisString 'profile.btn_select_all'
     $btnSelectAll.Location = New-Object System.Drawing.Point(20, 352)
     $btnSelectAll.Size = New-Object System.Drawing.Size(145, 32)
     $btnSelectAll.BackColor = $colorControl
@@ -247,7 +248,7 @@ function Show-UserProfileRelocationDialog {
     $form.Controls.Add($btnSelectAll)
 
     $btnSelectNone = New-Object System.Windows.Forms.Button
-    $btnSelectNone.Text = 'Desmarcar todas'
+    $btnSelectNone.Text = Get-AegisString 'profile.btn_select_none'
     $btnSelectNone.Location = New-Object System.Drawing.Point(175, 352)
     $btnSelectNone.Size = New-Object System.Drawing.Size(140, 32)
     $btnSelectNone.BackColor = $colorControl
@@ -256,7 +257,7 @@ function Show-UserProfileRelocationDialog {
     $form.Controls.Add($btnSelectNone)
 
     $grpAction = New-Object System.Windows.Forms.GroupBox
-    $grpAction.Text = 'Accion'
+    $grpAction.Text = Get-AegisString 'profile.grp_action'
     $grpAction.Location = New-Object System.Drawing.Point(330, 348)
     $grpAction.Size = New-Object System.Drawing.Size(300, 105)
     $grpAction.ForeColor = [System.Drawing.Color]::LightGray
@@ -264,7 +265,7 @@ function Show-UserProfileRelocationDialog {
     $form.Controls.Add($grpAction)
 
     $rbMoveAndRegister = New-Object System.Windows.Forms.RadioButton
-    $rbMoveAndRegister.Text = 'Mover datos y actualizar Registro'
+    $rbMoveAndRegister.Text = Get-AegisString 'profile.rb_move_register'
     $rbMoveAndRegister.Location = New-Object System.Drawing.Point(15, 27)
     $rbMoveAndRegister.AutoSize = $true
     $rbMoveAndRegister.Checked = $true
@@ -272,14 +273,14 @@ function Show-UserProfileRelocationDialog {
     $grpAction.Controls.Add($rbMoveAndRegister)
 
     $rbRegisterOnly = New-Object System.Windows.Forms.RadioButton
-    $rbRegisterOnly.Text = 'Solo actualizar Registro (datos ya movidos)'
+    $rbRegisterOnly.Text = Get-AegisString 'profile.rb_register_only'
     $rbRegisterOnly.Location = New-Object System.Drawing.Point(15, 61)
     $rbRegisterOnly.AutoSize = $true
     $rbRegisterOnly.ForeColor = [System.Drawing.Color]::Khaki
     $grpAction.Controls.Add($rbRegisterOnly)
 
     $grpVerify = New-Object System.Windows.Forms.GroupBox
-    $grpVerify.Text = 'Verificacion del movimiento'
+    $grpVerify.Text = Get-AegisString 'profile.grp_verify'
     $grpVerify.Location = New-Object System.Drawing.Point(645, 348)
     $grpVerify.Size = New-Object System.Drawing.Size(335, 105)
     $grpVerify.ForeColor = [System.Drawing.Color]::LightGray
@@ -287,34 +288,34 @@ function Show-UserProfileRelocationDialog {
     $form.Controls.Add($grpVerify)
 
     $rbSimulation = New-Object System.Windows.Forms.RadioButton
-    $rbSimulation.Text = 'Simular primero'
+    $rbSimulation.Text = Get-AegisString 'profile.rb_simulation'
     $rbSimulation.Location = New-Object System.Drawing.Point(15, 27)
     $rbSimulation.AutoSize = $true
     $grpVerify.Controls.Add($rbSimulation)
 
     $rbFast = New-Object System.Windows.Forms.RadioButton
-    $rbFast.Text = 'Rapida'
+    $rbFast.Text = Get-AegisString 'profile.rb_fast'
     $rbFast.Location = New-Object System.Drawing.Point(130, 27)
     $rbFast.AutoSize = $true
     $rbFast.Checked = $true
     $grpVerify.Controls.Add($rbFast)
 
     $rbDeep = New-Object System.Windows.Forms.RadioButton
-    $rbDeep.Text = 'SHA-256 profunda'
+    $rbDeep.Text = Get-AegisString 'profile.rb_deep'
     $rbDeep.Location = New-Object System.Drawing.Point(200, 27)
     $rbDeep.AutoSize = $true
     $rbDeep.ForeColor = [System.Drawing.Color]::Khaki
     $grpVerify.Controls.Add($rbDeep)
 
     $lblVerify = New-Object System.Windows.Forms.Label
-    $lblVerify.Text = 'El origen se elimina solamente despues de verificar cada archivo.'
+    $lblVerify.Text = Get-AegisString 'profile.lbl_verify'
     $lblVerify.Location = New-Object System.Drawing.Point(15, 61)
     $lblVerify.Size = New-Object System.Drawing.Size(305, 34)
     $lblVerify.ForeColor = [System.Drawing.Color]::Silver
     $grpVerify.Controls.Add($lblVerify)
 
     $grpDestination = New-Object System.Windows.Forms.GroupBox
-    $grpDestination.Text = 'Nueva ubicacion base'
+    $grpDestination.Text = Get-AegisString 'profile.grp_destination'
     $grpDestination.Location = New-Object System.Drawing.Point(20, 466)
     $grpDestination.Size = New-Object System.Drawing.Size(940, 82)
     $grpDestination.ForeColor = [System.Drawing.Color]::LightGray
@@ -330,7 +331,7 @@ function Show-UserProfileRelocationDialog {
     $grpDestination.Controls.Add($txtDestination)
 
     $btnBrowse = New-Object System.Windows.Forms.Button
-    $btnBrowse.Text = 'Examinar...'
+    $btnBrowse.Text = Get-AegisString 'profile.btn_browse'
     $btnBrowse.Location = New-Object System.Drawing.Point(790, 27)
     $btnBrowse.Size = New-Object System.Drawing.Size(130, 32)
     $btnBrowse.BackColor = $colorControl
@@ -345,7 +346,7 @@ function Show-UserProfileRelocationDialog {
     $form.Controls.Add($lblSummary)
 
     $btnCancel = New-Object System.Windows.Forms.Button
-    $btnCancel.Text = 'CANCELAR'
+    $btnCancel.Text = Get-AegisString 'profile.btn_cancel'
     $btnCancel.Location = New-Object System.Drawing.Point(700, 596)
     $btnCancel.Size = New-Object System.Drawing.Size(120, 38)
     $btnCancel.BackColor = [System.Drawing.Color]::FromArgb(75, 55, 55)
@@ -355,7 +356,7 @@ function Show-UserProfileRelocationDialog {
     $form.Controls.Add($btnCancel)
 
     $btnStart = New-Object System.Windows.Forms.Button
-    $btnStart.Text = 'INICIAR REUBICACION'
+    $btnStart.Text = Get-AegisString 'profile.btn_start'
     $btnStart.Location = New-Object System.Drawing.Point(830, 596)
     $btnStart.Size = New-Object System.Drawing.Size(130, 38)
     $btnStart.BackColor = [System.Drawing.Color]::FromArgb(0, 125, 90)
@@ -368,8 +369,8 @@ function Show-UserProfileRelocationDialog {
 
     $folderInfo = @(Get-AegisUserFolderRelocationInfo)
     foreach ($folder in $folderInfo) {
-        $status = if ($folder.IsLocked) { 'OneDrive' } elseif ($folder.Exists) { 'Disponible' } else { 'Origen ausente' }
-        $rowIndex = $grid.Rows.Add($false, $folder.Name, $folder.CurrentPath, '', $status)
+        $status = if ($folder.IsLocked) { Get-AegisString 'profile.status_onedrive' } elseif ($folder.Exists) { Get-AegisString 'profile.status_available' } else { Get-AegisString 'profile.status_missing' }
+        $rowIndex = $grid.Rows.Add($false, $folder.DisplayName, $folder.CurrentPath, '', $status)
         $row = $grid.Rows[$rowIndex]
         $row.Tag = $folder
         if ($folder.IsLocked) {
@@ -406,10 +407,10 @@ function Show-UserProfileRelocationDialog {
         $lblVerify.ForeColor = if ($verificationEnabled) { [System.Drawing.Color]::Silver } else { [System.Drawing.Color]::Gray }
 
         $selectedCount = @(& $getSelectedRows).Count
-        $actionText = if ($rbRegisterOnly.Checked) { 'Solo Registro' } else { 'Mover y registrar' }
-        $verificationText = if (-not $verificationEnabled) { 'No aplica' } elseif ($rbDeep.Checked) { 'SHA-256' } elseif ($rbSimulation.Checked) { 'Simulacion + rapida' } else { 'Rapida' }
+        $actionText = if ($rbRegisterOnly.Checked) { Get-AegisString 'profile.action_short_register' } else { Get-AegisString 'profile.action_short_move' }
+        $verificationText = if (-not $verificationEnabled) { Get-AegisString 'profile.verify_short_na' } elseif ($rbDeep.Checked) { Get-AegisString 'profile.verify_short_deep' } elseif ($rbSimulation.Checked) { Get-AegisString 'profile.verify_short_sim' } else { Get-AegisString 'profile.verify_short_fast' }
         
-        $lblSummary.Text = "Seleccionadas: $selectedCount carpeta(s)`r`nAccion: $actionText | Verificacion: $verificationText`r`nLa salida detallada de Robocopy se mostrara en la consola."
+        $lblSummary.Text = Get-AegisString 'profile.gui_summary' $selectedCount $actionText $verificationText
     }
 
     $btnSelectAll.Add_Click({
@@ -425,7 +426,7 @@ function Show-UserProfileRelocationDialog {
     $btnBrowse.Add_Click({
         $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
         try {
-            $dialog.Description = 'Selecciona la carpeta base para las nuevas rutas de usuario'
+            $dialog.Description = Get-AegisString 'profile.dlg_pick_base'
             if ($dialog.ShowDialog($form) -eq [System.Windows.Forms.DialogResult]::OK) { $txtDestination.Text = $dialog.SelectedPath }
         } finally { $dialog.Dispose() }
     })
@@ -456,18 +457,18 @@ function Show-UserProfileRelocationDialog {
         $grid.EndEdit()
         $selectedRows = @(& $getSelectedRows)
         if ($selectedRows.Count -eq 0) {
-            [System.Windows.Forms.MessageBox]::Show('Selecciona al menos una carpeta.', 'Seleccion requerida', 0, 48) | Out-Null
+            [System.Windows.Forms.MessageBox]::Show((Get-AegisString 'profile.msg_select_one'), (Get-AegisString 'profile.title_select_one'), 0, 48) | Out-Null
             return
         }
         if ([string]::IsNullOrWhiteSpace($txtDestination.Text) -or -not (Test-Path -LiteralPath $txtDestination.Text -PathType Container)) {
-            [System.Windows.Forms.MessageBox]::Show('Selecciona una carpeta base de destino existente.', 'Destino requerido', 0, 48) | Out-Null
+            [System.Windows.Forms.MessageBox]::Show((Get-AegisString 'profile.msg_dest_required'), (Get-AegisString 'profile.title_dest_required'), 0, 48) | Out-Null
             return
         }
 
         $destinationFull = (Get-Item -LiteralPath $txtDestination.Text -ErrorAction Stop).FullName.TrimEnd('\')
         $profileFull = (Get-Item -LiteralPath $env:USERPROFILE -ErrorAction Stop).FullName.TrimEnd('\')
         if ($destinationFull.Equals($profileFull, [StringComparison]::OrdinalIgnoreCase) -or $destinationFull.StartsWith($profileFull + '\', [StringComparison]::OrdinalIgnoreCase)) {
-            [System.Windows.Forms.MessageBox]::Show('La nueva ubicacion base no puede estar dentro del perfil actual.', 'Destino no valido', 0, 16) | Out-Null
+            [System.Windows.Forms.MessageBox]::Show((Get-AegisString 'profile.msg_dest_inside_profile'), (Get-AegisString 'profile.title_dest_invalid'), 0, 16) | Out-Null
             return
         }
 
@@ -479,28 +480,28 @@ function Show-UserProfileRelocationDialog {
             $folder = $row.Tag
             $targetPath = Join-Path $destinationFull $folder.DefaultName
             if ($actionType -eq 'MoveAndRegister' -and -not $folder.Exists) {
-                [System.Windows.Forms.MessageBox]::Show("La carpeta de origen '$($folder.Name)' no existe. Usa Solo Registro únicamente si sus datos ya están en el destino.", 'Origen no disponible', 0, 16) | Out-Null
+                [System.Windows.Forms.MessageBox]::Show((Get-AegisString 'profile.msg_source_missing' $folder.DisplayName), (Get-AegisString 'profile.title_source_unavailable'), 0, 16) | Out-Null
                 return
             }
             if ($actionType -eq 'RegisterOnly' -and -not (Test-Path -LiteralPath $targetPath -PathType Container)) {
-                [System.Windows.Forms.MessageBox]::Show("Para Solo Registro debe existir previamente:`n$targetPath", 'Destino incompleto', 0, 16) | Out-Null
+                [System.Windows.Forms.MessageBox]::Show((Get-AegisString 'profile.msg_register_target_missing' $targetPath), (Get-AegisString 'profile.title_dest_incomplete'), 0, 16) | Out-Null
                 return
             }
             if ($actionType -eq 'MoveAndRegister' -and (Test-Path -LiteralPath $targetPath -PathType Container)) {
                 $existingItem = Get-ChildItem -LiteralPath $targetPath -Force -ErrorAction SilentlyContinue | Select-Object -First 1
                 if ($existingItem) {
-                    [System.Windows.Forms.MessageBox]::Show("El destino de '$($folder.Name)' ya contiene datos:`n$targetPath`n`nUsa una ubicacion vacia para conservar un rollback seguro.", 'Destino no vacio', 0, 16) | Out-Null
+                    [System.Windows.Forms.MessageBox]::Show((Get-AegisString 'profile.msg_dest_not_empty' $folder.DisplayName $targetPath), (Get-AegisString 'profile.title_dest_not_empty'), 0, 16) | Out-Null
                     return
                 }
             }
         }
 
         $confirmationText = if ($actionType -eq 'RegisterOnly') {
-            "Se actualizaran las rutas del Registro para $($selectedNames.Count) carpeta(s). No se copiaran archivos.`n`n¿Continuar?"
+            Get-AegisString 'profile.msg_confirm_register' $selectedNames.Count
         } else {
-            "Se copiaran y verificaran los datos de $($selectedNames.Count) carpeta(s), se retirara el origen verificado y se actualizaran las rutas del Registro.`n`nEl Explorador de Windows se reiniciara. ¿Continuar?"
+            Get-AegisString 'profile.msg_confirm_move' $selectedNames.Count
         }
-        $confirmation = [System.Windows.Forms.MessageBox]::Show($confirmationText, 'Confirmar reubicacion', [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning)
+        $confirmation = [System.Windows.Forms.MessageBox]::Show($confirmationText, (Get-AegisString 'profile.title_confirm'), [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning)
         if ($confirmation -ne [System.Windows.Forms.DialogResult]::Yes) { return }
 
         $form.Tag = [PSCustomObject]@{
@@ -521,23 +522,23 @@ function Show-UserProfileRelocationDialog {
     if ($dialogResult -ne [System.Windows.Forms.DialogResult]::OK -or -not $configuration) { return }
 
     Clear-Host
-    Write-Host 'La configuracion grafica fue validada. La salida de reubicacion se mostrara en esta consola.' -ForegroundColor Cyan
+    Write-Host (Get-AegisString 'profile.gui_validated') -ForegroundColor Cyan
     try {
         $result = Move-UserProfileFolders -NewBasePath $configuration.Destination -SelectedFolderNames $configuration.SelectedNames `
             -ActionType $configuration.ActionType -VerificationMode $configuration.VerificationMode `
             -SkipConfirmation -NoPause -Confirm:$false
         if (-not $result) { return }
 
-        $message = "$($result.Message)`n`nDestino base: $($result.Destination)`nCompletadas: $($result.CompletedCount) de $($result.SelectedCount)"
+        $message = Get-AegisString 'profile.gui_result_msg' $result.Message $result.Destination $result.CompletedCount $result.SelectedCount
         switch ($result.Status) {
-            'Completed' { [System.Windows.Forms.MessageBox]::Show($message, 'Reubicacion completada', 0, 64) | Out-Null }
-            'Simulated' { [System.Windows.Forms.MessageBox]::Show($result.Message, 'Simulacion completada', 0, 64) | Out-Null }
-            'Partial' { [System.Windows.Forms.MessageBox]::Show($message, 'Reubicacion parcial', 0, 48) | Out-Null }
-            default { [System.Windows.Forms.MessageBox]::Show($message, 'Error de reubicacion', 0, 16) | Out-Null }
+            'Completed' { [System.Windows.Forms.MessageBox]::Show($message, (Get-AegisString 'profile.title_completed'), 0, 64) | Out-Null }
+            'Simulated' { [System.Windows.Forms.MessageBox]::Show($result.Message, (Get-AegisString 'profile.title_simulated'), 0, 64) | Out-Null }
+            'Partial' { [System.Windows.Forms.MessageBox]::Show($message, (Get-AegisString 'profile.title_partial'), 0, 48) | Out-Null }
+            default { [System.Windows.Forms.MessageBox]::Show($message, (Get-AegisString 'profile.title_error'), 0, 16) | Out-Null }
         }
     } catch {
         Write-Log -LogLevel ERROR -Message "REUBICACION GUI: $($_.Exception.Message)"
-        [System.Windows.Forms.MessageBox]::Show("No se pudo completar la reubicacion:`n`n$($_.Exception.Message)", 'Error de reubicacion', 0, 16) | Out-Null
+        [System.Windows.Forms.MessageBox]::Show((Get-AegisString 'profile.msg_gui_error' $_.Exception.Message), (Get-AegisString 'profile.title_error'), 0, 16) | Out-Null
     }
 }
 
@@ -609,24 +610,24 @@ function Move-UserProfileFolders {
     }
 
     $folderMappings = @{
-        'Escritorio' = @{ RegValue = 'Desktop'; LocalGuidValue = '{754AC886-DF64-4CBA-86B5-F7FBF4FBCEF5}'; KnownFolderId = 'B4BFCC3A-DB2C-424C-B029-7FE99A87C641'; DefaultName = 'Desktop' }
-        'Documentos' = @{ RegValue = 'Personal'; LocalGuidValue = '{F42EE2D3-909F-4907-8871-4C22FC0BF756}'; KnownFolderId = 'FDD39AD0-238F-46AF-ADB4-6C85480369C7'; DefaultName = 'Documents' }
-        'Descargas'  = @{ RegValue = '{374DE290-123F-4565-9164-39C4925E467B}'; LocalGuidValue = '{7D83EE9B-2244-4E70-B1F5-5393042AF1E4}'; KnownFolderId = '374DE290-123F-4565-9164-39C4925E467B'; DefaultName = 'Downloads' }
-        'Musica'     = @{ RegValue = 'My Music'; LocalGuidValue = '{A0C69A99-21C8-4671-8703-7934162FCF1D}'; KnownFolderId = '4BD8D571-6D19-48D3-BE97-422220080E43'; DefaultName = 'Music' }
-        'Imagenes'   = @{ RegValue = 'My Pictures'; LocalGuidValue = '{0DDD015D-B06C-45D5-8C4C-F59713854639}'; KnownFolderId = '33E28130-4E1E-4676-835A-98395C3BC3BB'; DefaultName = 'Pictures' }
-        'Videos'     = @{ RegValue = 'My Video'; LocalGuidValue = '{35286A68-3C57-41A1-BBB1-0EAE73D76C95}'; KnownFolderId = '18989B1D-99B5-455B-841C-AB7C74E4DDFC'; DefaultName = 'Videos' }
+        'Escritorio' = @{ DisplayName = (Get-AegisString 'profile.folder_desktop'); RegValue = 'Desktop'; LocalGuidValue = '{754AC886-DF64-4CBA-86B5-F7FBF4FBCEF5}'; KnownFolderId = 'B4BFCC3A-DB2C-424C-B029-7FE99A87C641'; DefaultName = 'Desktop' }
+        'Documentos' = @{ DisplayName = (Get-AegisString 'profile.folder_documents'); RegValue = 'Personal'; LocalGuidValue = '{F42EE2D3-909F-4907-8871-4C22FC0BF756}'; KnownFolderId = 'FDD39AD0-238F-46AF-ADB4-6C85480369C7'; DefaultName = 'Documents' }
+        'Descargas'  = @{ DisplayName = (Get-AegisString 'profile.folder_downloads'); RegValue = '{374DE290-123F-4565-9164-39C4925E467B}'; LocalGuidValue = '{7D83EE9B-2244-4E70-B1F5-5393042AF1E4}'; KnownFolderId = '374DE290-123F-4565-9164-39C4925E467B'; DefaultName = 'Downloads' }
+        'Musica'     = @{ DisplayName = (Get-AegisString 'profile.folder_music'); RegValue = 'My Music'; LocalGuidValue = '{A0C69A99-21C8-4671-8703-7934162FCF1D}'; KnownFolderId = '4BD8D571-6D19-48D3-BE97-422220080E43'; DefaultName = 'Music' }
+        'Imagenes'   = @{ DisplayName = (Get-AegisString 'profile.folder_pictures'); RegValue = 'My Pictures'; LocalGuidValue = '{0DDD015D-B06C-45D5-8C4C-F59713854639}'; KnownFolderId = '33E28130-4E1E-4676-835A-98395C3BC3BB'; DefaultName = 'Pictures' }
+        'Videos'     = @{ DisplayName = (Get-AegisString 'profile.folder_videos'); RegValue = 'My Video'; LocalGuidValue = '{35286A68-3C57-41A1-BBB1-0EAE73D76C95}'; KnownFolderId = '18989B1D-99B5-455B-841C-AB7C74E4DDFC'; DefaultName = 'Videos' }
     }
     $registryPath = "Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"
     $legacyShellFoldersPath = "Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders"
 
     if ([string]::IsNullOrWhiteSpace($NewBasePath)) {
-        Write-Host "`n[+] Paso 1: Selecciona la carpeta RAIZ donde se crearan las nuevas carpetas de usuario." -ForegroundColor Yellow
-        Write-Host "    (Ejemplo: Si seleccionas 'D:\MisDatos', se crearan 'D:\MisDatos\Escritorio', etc.)" -ForegroundColor Gray
-        $NewBasePath = Select-PathDialog -DialogType Folder -Title "Selecciona la NUEVA UBICACION BASE para tus carpetas"
+        Write-Host (Get-AegisString 'profile.console_step1') -ForegroundColor Yellow
+        Write-Host (Get-AegisString 'profile.console_step1_example') -ForegroundColor Gray
+        $NewBasePath = Select-PathDialog -DialogType Folder -Title (Get-AegisString 'profile.dlg_pick_base_console')
     }
     
     if ([string]::IsNullOrWhiteSpace($NewBasePath)) {
-        Write-Warning "Operacion cancelada. No se selecciono una ruta de destino."
+        Write-Warning (Get-AegisString 'profile.warn_cancelled_no_dest')
         if (-not $NoPause) { Start-Sleep -Seconds 2 }
         return $null
     }
@@ -637,7 +638,7 @@ function Move-UserProfileFolders {
     $newBaseFullPath = (Get-Item -LiteralPath $newBasePath -ErrorAction Stop).FullName.TrimEnd('\')
     if ($newBaseFullPath.Equals($currentUserProfilePath, [System.StringComparison]::OrdinalIgnoreCase) -or
         $newBaseFullPath.StartsWith($currentUserProfilePath + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
-         throw "La nueva ubicacion base no puede estar dentro de tu perfil de usuario actual ('$currentUserProfilePath')."
+         throw (Get-AegisString 'profile.err_dest_inside_profile' $currentUserProfilePath)
     }
 
     # --- NUEVO: ANALISIS INTELIGENTE DE RUTAS Y ONEDRIVE ---
@@ -655,10 +656,11 @@ function Move-UserProfileFolders {
         if ($isOneDriveLocked) { $hasOneDriveLocks = $true }
 
         $folderItems += [PSCustomObject]@{
-            Name     = $folderName
-            Selected = [bool]($SelectedFolderNames -and $folderName -in $SelectedFolderNames)
-            Path     = $currentPathExpanded
-            IsLocked = $isOneDriveLocked
+            Name        = $folderName
+            DisplayName = $folderMappings[$folderName].DisplayName
+            Selected    = [bool]($SelectedFolderNames -and $folderName -in $SelectedFolderNames)
+            Path        = $currentPathExpanded
+            IsLocked    = $isOneDriveLocked
         }
     }
 
@@ -668,20 +670,20 @@ function Move-UserProfileFolders {
         $lastFolderIdx = 0
         while ($choice -ne 'CONTINUE' -and $choice -ne 'BACK') {
             Clear-Host
-            Write-AegisMenuHeading -Title 'Elegir carpetas para reubicar' -Parent @('Configuración del equipo', 'Administración del sistema')
-            Write-Host "Nueva Ubicacion Base: $newBasePath" -ForegroundColor Yellow
+            Write-AegisMenuHeading -Title (Get-AegisString 'profile.menu_heading_title') -Parent @((Get-AegisString 'profile.menu_parent_1'), (Get-AegisString 'profile.menu_parent_2'))
+            Write-Host (Get-AegisString 'profile.console_new_base' $newBasePath) -ForegroundColor Yellow
 
             $selectedCount = @($folderItems | Where-Object { $_.Selected }).Count
             if ($selectedCount -gt 0) {
-                Write-Host "   ($selectedCount carpeta(s) seleccionada(s))" -ForegroundColor Cyan
+                Write-Host (Get-AegisString 'profile.console_selected_count' $selectedCount) -ForegroundColor Cyan
             }
             if ($hasOneDriveLocks) {
-                Write-Host "`n[ADVERTENCIA DE SEGURIDAD]" -ForegroundColor DarkYellow
-                Write-Host "No puedes reubicar carpetas controladas por Microsoft OneDrive." -ForegroundColor Gray
-                Write-Host "Pasos para desbloquearlas:" -ForegroundColor Gray
-                Write-Host " 1. Clic derecho en el icono de la nube de OneDrive (barra de tareas)." -ForegroundColor Gray
-                Write-Host " 2. Ve a 'Configuracion' -> 'Sincronizacion y copia de seguridad'." -ForegroundColor Gray
-                Write-Host " 3. Clic en 'Administrar copias de seguridad' y desactiva las carpetas deseadas." -ForegroundColor Gray
+                Write-Host (Get-AegisString 'profile.onedrive_warn_hdr') -ForegroundColor DarkYellow
+                Write-Host (Get-AegisString 'profile.onedrive_warn_1') -ForegroundColor Gray
+                Write-Host (Get-AegisString 'profile.onedrive_warn_2') -ForegroundColor Gray
+                Write-Host (Get-AegisString 'profile.onedrive_warn_3') -ForegroundColor Gray
+                Write-Host (Get-AegisString 'profile.onedrive_warn_4') -ForegroundColor Gray
+                Write-Host (Get-AegisString 'profile.onedrive_warn_5') -ForegroundColor Gray
             }
             Write-Host ""
 
@@ -693,7 +695,7 @@ function Move-UserProfileFolders {
                 if ($item.IsLocked) {
                     $folderMenuItems.Add(@{
                         Value    = "LOCKED:$i"
-                        Label    = ("[!] {0,-12} -> BLOQUEADO POR ONEDRIVE" -f $item.Name)
+                        Label    = (Get-AegisString 'profile.menu_item_locked' ("{0,-12}" -f $item.DisplayName))
                         Color    = 'Red'
                         Disabled = $true
                     })
@@ -701,7 +703,7 @@ function Move-UserProfileFolders {
                     $status = if ($item.Selected) { "[X]" } else { "[ ]" }
                     $folderMenuItems.Add(@{
                         Value = "TOGGLE:$i"
-                        Label = ("{0} {1,-12} -> Actual: {2}" -f $status, $item.Name, $item.Path)
+                        Label = (Get-AegisString 'profile.menu_item_folder' $status ("{0,-12}" -f $item.DisplayName) $item.Path)
                         Color = if ($item.Selected) { 'Green' } else { 'White' }
                     })
                     $enabledMap[$i] = $enabledCursor
@@ -709,10 +711,10 @@ function Move-UserProfileFolders {
                 }
             }
             $folderMenuItems.Add(@{ Type = 'Blank' })
-            $folderMenuItems.Add(@{ Type = 'Header'; Text = '--- Acciones ---'; Color = 'Yellow' })
-            $folderMenuItems.Add(@{ Value = 'CONTINUE'; Label = "Continuar con la Reubicacion ($selectedCount)"; Color = 'Green' })
-            $folderMenuItems.Add(@{ Value = 'ALL';      Label = 'Marcar Todas (Libres)'; Color = 'Cyan' })
-            $folderMenuItems.Add(@{ Value = 'NONE';     Label = 'Desmarcar Todas'; Color = 'Gray' })
+            $folderMenuItems.Add(@{ Type = 'Header'; Text = (Get-AegisString 'profile.menu_actions_hdr'); Color = 'Yellow' })
+            $folderMenuItems.Add(@{ Value = 'CONTINUE'; Label = (Get-AegisString 'profile.menu_continue' $selectedCount); Color = 'Green' })
+            $folderMenuItems.Add(@{ Value = 'ALL';      Label = (Get-AegisString 'profile.menu_mark_all'); Color = 'Cyan' })
+            $folderMenuItems.Add(@{ Value = 'NONE';     Label = (Get-AegisString 'profile.menu_unmark_all'); Color = 'Gray' })
 
             $choice = [string](Show-AegisConsoleMenu -Items $folderMenuItems.ToArray() -AllowBack -BackValue 'BACK' -DefaultIndex $lastFolderIdx)
 
@@ -732,33 +734,33 @@ function Move-UserProfileFolders {
         }
 
         if ($choice -eq 'BACK') {
-            Write-Host "Operacion cancelada por el usuario." -ForegroundColor Yellow
+            Write-Host (Get-AegisString 'profile.console_cancelled_user') -ForegroundColor Yellow
             if (-not $NoPause) { Start-Sleep -Seconds 2 }
             return $null
         }
     } else {
         $unknownFolders = @($SelectedFolderNames | Where-Object { $_ -notin $folderMappings.Keys })
         if ($unknownFolders.Count -gt 0) {
-            throw "Carpetas conocidas no validas: $($unknownFolders -join ', ')."
+            throw (Get-AegisString 'profile.err_unknown_folders' ($unknownFolders -join ', '))
         }
         $lockedSelections = @($folderItems | Where-Object { $_.Selected -and $_.IsLocked })
         if ($lockedSelections.Count -gt 0) {
-            throw "No se pueden reubicar carpetas controladas por OneDrive: $($lockedSelections.Name -join ', ')."
+            throw (Get-AegisString 'profile.err_onedrive_locked' (($lockedSelections | ForEach-Object { $_.DisplayName }) -join ', '))
         }
     }
 
     $foldersToProcess = @($folderItems | Where-Object { $_.Selected })
     if ($foldersToProcess.Count -eq 0) {
-        throw 'No se selecciono ninguna carpeta para reubicar.'
+        throw (Get-AegisString 'profile.err_no_folders_selected')
     }
 
     # Resolver la accion antes de validar rutas: Solo Registro no requiere que el origen siga presente.
     $actionType = $ActionType
     if ($actionType -eq 'Prompt') {
-        Write-Host "`n--- TIPO DE ACCION ---" -ForegroundColor Cyan
+        Write-Host (Get-AegisString 'profile.console_action_hdr') -ForegroundColor Cyan
         $actionChoice = [string](Show-AegisConsoleMenu -Items @(
-            @{ Value = 'MoveAndRegister'; Label = 'Mover Archivos Y Actualizar Registro (Recomendado)'; Color = 'Green' }
-            @{ Value = 'RegisterOnly';    Label = 'Solo Actualizar Registro (Si ya moviste archivos manualmente)'; Color = 'Yellow' }
+            @{ Value = 'MoveAndRegister'; Label = (Get-AegisString 'profile.menu_action_move_register'); Color = 'Green' }
+            @{ Value = 'RegisterOnly';    Label = (Get-AegisString 'profile.menu_action_register_only'); Color = 'Yellow' }
         ) -AllowBack -BackValue 'BACK')
         if ($actionChoice -notin @('MoveAndRegister', 'RegisterOnly')) { return $null }
         $actionType = $actionChoice
@@ -766,7 +768,7 @@ function Move-UserProfileFolders {
 
     foreach ($folder in $foldersToProcess) {
         if ([string]::IsNullOrWhiteSpace([string]$folder.Path)) {
-            if ($actionType -eq 'MoveAndRegister') { throw "No se pudo resolver la ruta de origen de '$($folder.Name)'." }
+            if ($actionType -eq 'MoveAndRegister') { throw (Get-AegisString 'profile.err_resolve_source' $folder.DisplayName) }
             continue
         }
         $sourceFull = [System.IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables([string]$folder.Path)).TrimEnd('\')
@@ -775,7 +777,7 @@ function Move-UserProfileFolders {
             $sourceFull.StartsWith($targetFull + '\', [StringComparison]::OrdinalIgnoreCase) -or
             $targetFull.StartsWith($sourceFull + '\', [StringComparison]::OrdinalIgnoreCase)
         if ($pathsOverlap) {
-            throw "La ruta destino de '$($folder.Name)' se superpone con su origen."
+            throw (Get-AegisString 'profile.err_paths_overlap' $folder.DisplayName)
         }
     }
 
@@ -784,60 +786,60 @@ function Move-UserProfileFolders {
         $targetPath = Join-Path $newBaseFullPath $folderMappings[$folder.Name].DefaultName
         if ($actionType -eq 'MoveAndRegister') {
             if (-not (Test-Path -LiteralPath $folder.Path -PathType Container)) {
-                throw "La carpeta de origen '$($folder.Name)' no existe: $($folder.Path)"
+                throw (Get-AegisString 'profile.err_source_missing' $folder.DisplayName $folder.Path)
             }
             if (Test-Path -LiteralPath $targetPath -PathType Container) {
                 $existingTargetItem = Get-ChildItem -LiteralPath $targetPath -Force -ErrorAction Stop | Select-Object -First 1
-                if ($existingTargetItem) { throw "El destino de '$($folder.Name)' ya contiene datos: $targetPath" }
+                if ($existingTargetItem) { throw (Get-AegisString 'profile.err_target_not_empty' $folder.DisplayName $targetPath) }
             }
         } elseif (-not (Test-Path -LiteralPath $targetPath -PathType Container)) {
-            throw "En modo Solo Registro debe existir previamente el destino de '$($folder.Name)': $targetPath"
+            throw (Get-AegisString 'profile.err_register_target_missing' $folder.DisplayName $targetPath)
         }
     }
 
     # --- CALCULO DE ESPACIO AUTOMATICO ---
     if ($actionType -eq 'MoveAndRegister') {
         Clear-Host
-        Write-Host "`n[+] Calculando espacio necesario..." -ForegroundColor Yellow
+        Write-Host (Get-AegisString 'profile.console_calculating_space') -ForegroundColor Yellow
         $totalRequiredBytes = 0
         foreach ($folder in $foldersToProcess) {
             try {
                 $size = (Get-AegisRelocationFilesSafe -RootPath $folder.Path | Measure-Object -Property Length -Sum).Sum
                 $totalRequiredBytes += [long]$size
             } catch {
-                Write-Warning "No se pudo calcular completamente '$($folder.Path)': $($_.Exception.Message)"
+                Write-Warning (Get-AegisString 'profile.warn_calc_partial' $folder.Path $_.Exception.Message)
             }
         }
 
         try {
             $destDrive = Split-Path $newBasePath -Qualifier
             $volumeInfo = Get-Volume | Where-Object { ($_.DriveLetter + ":") -eq $destDrive }
-            if (-not $volumeInfo -or $null -eq $volumeInfo.SizeRemaining) { throw 'No se obtuvo espacio disponible.' }
+            if (-not $volumeInfo -or $null -eq $volumeInfo.SizeRemaining) { throw (Get-AegisString 'profile.err_free_space_unavail') }
             $freeSpaceBytes = [long]$volumeInfo.SizeRemaining
         } catch {
-            throw "No fue posible verificar el espacio libre del destino: $($_.Exception.Message)"
+            throw (Get-AegisString 'profile.err_check_free_space' $_.Exception.Message)
         }
 
         $reqGB = [math]::Round($totalRequiredBytes / 1GB, 2)
         $freeGB = [math]::Round($freeSpaceBytes / 1GB, 2)
 
         if ($totalRequiredBytes -gt $freeSpaceBytes) {
-            throw "Espacio insuficiente: se requieren aproximadamente $reqGB GB y hay $freeGB GB disponibles."
+            throw (Get-AegisString 'profile.err_insufficient_space' $reqGB $freeGB)
         } else {
-            Write-Host "`n[OK] Espacio suficiente verificado." -ForegroundColor Green
-            Write-Host "Requerido: $reqGB GB | Disponible: $freeGB GB" -ForegroundColor Gray
+            Write-Host (Get-AegisString 'profile.console_space_ok') -ForegroundColor Green
+            Write-Host (Get-AegisString 'profile.console_space_detail' $reqGB $freeGB) -ForegroundColor Gray
         }
     } else {
-        Write-Host "`n[+] Modo Solo Registro: no se requiere calcular espacio para transferencia." -ForegroundColor Cyan
+        Write-Host (Get-AegisString 'profile.console_register_only_space') -ForegroundColor Cyan
     }
 
     $verificationMode = $VerificationMode
     if ($actionType -eq 'MoveAndRegister' -and $verificationMode -eq 'Prompt') {
-        Write-Host "`n--- NIVEL DE VERIFICACION ---" -ForegroundColor Yellow
+        Write-Host (Get-AegisString 'profile.console_verify_hdr') -ForegroundColor Yellow
         $verifyChoice = [string](Show-AegisConsoleMenu -Items @(
-            @{ Value = 'Fast';       Label = 'Rapida (tamano y fecha; recomendada)'; Color = 'Green' }
-            @{ Value = 'Simulation'; Label = 'Simulacion (/L), seguida de verificacion rapida'; Color = 'Cyan' }
-            @{ Value = 'Deep';       Label = 'Profunda SHA-256 (lenta)'; Color = 'Yellow' }
+            @{ Value = 'Fast';       Label = (Get-AegisString 'profile.menu_verify_fast'); Color = 'Green' }
+            @{ Value = 'Simulation'; Label = (Get-AegisString 'profile.menu_verify_sim'); Color = 'Cyan' }
+            @{ Value = 'Deep';       Label = (Get-AegisString 'profile.menu_verify_deep'); Color = 'Yellow' }
         ))
         $verificationMode = if ($verifyChoice -in @('Fast', 'Simulation', 'Deep')) { $verifyChoice } else { 'Fast' }
     } elseif ($actionType -eq 'RegisterOnly') {
@@ -847,23 +849,23 @@ function Move-UserProfileFolders {
     }
 
     if ($verificationMode -eq 'Simulation') {
-        Write-Host "`n[SIMULACION] Ejecutando Robocopy /L para previsualizar..." -ForegroundColor Cyan
+        Write-Host (Get-AegisString 'profile.console_sim_start') -ForegroundColor Cyan
         foreach ($folder in $foldersToProcess) {
             $dest = Join-Path $newBasePath $folderMappings[$folder.Name].DefaultName
             $previewResult = Invoke-AegisNativeProcess -FilePath 'robocopy.exe' `
                 -ArgumentList @($folder.Path, $dest, '/L', '/E', '/XJ', '/NP', '/NJH', '/NJS') `
                 -TimeoutSeconds 43200 -ValidExitCodes @(0,1,2,3,4,5,6,7) -StreamOutput -NoThrow
             if (-not $previewResult.Succeeded) {
-                throw "La simulacion de '$($folder.Name)' fallo con codigo $($previewResult.ExitCode)."
+                throw (Get-AegisString 'profile.err_sim_failed' $folder.DisplayName $previewResult.ExitCode)
             }
         }
-        Write-Host "`nSimulacion completada. Revisa la salida arriba." -ForegroundColor Yellow
+        Write-Host (Get-AegisString 'profile.console_sim_done') -ForegroundColor Yellow
         if ($NoPause) {
-            $simulationChoice = [System.Windows.Forms.MessageBox]::Show("La simulacion termino. Revisa la salida de Robocopy en la consola.`n`n¿Deseas ejecutar ahora la reubicacion real?", 'Simulacion completada', [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Question)
+            $simulationChoice = [System.Windows.Forms.MessageBox]::Show((Get-AegisString 'profile.msg_sim_proceed'), (Get-AegisString 'profile.title_simulated'), [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Question)
             if ($simulationChoice -ne [System.Windows.Forms.DialogResult]::Yes) {
-                return [PSCustomObject]@{ Status='Simulated'; Message='La simulacion finalizo sin ejecutar cambios.'; Destination=$newBasePath; SelectedCount=$foldersToProcess.Count }
+                return [PSCustomObject]@{ Status='Simulated'; Message=(Get-AegisString 'profile.res_sim_no_changes'); Destination=$newBasePath; SelectedCount=$foldersToProcess.Count }
             }
-        } elseif ((Read-Host "¿Deseas proceder con el movimiento REAL? (S/N)").ToUpper() -ne 'S') {
+        } elseif (-not (Test-AegisYesResponse (Read-Host (Get-AegisString 'profile.prompt_sim_proceed_yn')))) {
             return $null
         }
         $verificationMode = 'Fast'
@@ -871,12 +873,12 @@ function Move-UserProfileFolders {
 
     if (-not $SkipConfirmation) {
         Write-Host ""
-        Write-Warning "Cerrando aplicaciones y explorador..."
-        $confirmation = Read-Host "¿Confirmar inicio? (SI/NO)"
-        if ($confirmation.ToUpper() -notin @('SI', 'S')) { return $null }
+        Write-Warning (Get-AegisString 'profile.warn_closing_explorer')
+        $confirmation = Read-Host (Get-AegisString 'profile.prompt_confirm_start')
+        if (-not (Test-AegisYesResponse $confirmation)) { return $null }
     }
 
-    if (-not $PSCmdlet.ShouldProcess(($foldersToProcess.Name -join ', '), "Reubicar carpetas de usuario en '$newBasePath'")) {
+    if (-not $PSCmdlet.ShouldProcess(($foldersToProcess.Name -join ', '), (Get-AegisString 'profile.should_relocate' $newBasePath))) {
         return
     }
 
@@ -886,7 +888,7 @@ function Move-UserProfileFolders {
     $relocationResults = [System.Collections.Generic.List[object]]::new()
 
     # --- [SEGURIDAD] CERRAR EXPLORER Y FORZAR VISIBILIDAD ---
-    Write-Host "Cerrando el Explorador de Windows..." -ForegroundColor Yellow
+    Write-Host (Get-AegisString 'profile.console_closing_explorer') -ForegroundColor Yellow
     Stop-Process -Name "explorer" -Force -ErrorAction SilentlyContinue
     Start-Sleep -Seconds 1
     
@@ -909,7 +911,7 @@ function Move-UserProfileFolders {
         $srcPath = $op.Path
         
         if ($actionType -eq 'MoveAndRegister' -and -not (Test-Path -LiteralPath $srcPath -PathType Container)) {
-            Write-Warning "   [OMITIDO] La carpeta de origen no existe en disco: $srcPath"
+            Write-Warning (Get-AegisString 'profile.warn_source_missing_disk' $srcPath)
             $globalSuccess = $false
             $relocationResults.Add([ordered]@{ Name=$op.Name; Status='SourceMissing'; Source=$srcPath })
             continue
@@ -917,17 +919,17 @@ function Move-UserProfileFolders {
 
         $destPath = Join-Path $newBasePath $folderMappings[$op.Name].DefaultName
 
-        Write-Host "`nProcesando: $($op.Name)..." -ForegroundColor Cyan
+        Write-Host (Get-AegisString 'profile.console_processing' $op.DisplayName) -ForegroundColor Cyan
 
         if ($actionType -eq 'RegisterOnly' -and -not (Test-Path -LiteralPath $destPath -PathType Container)) {
-            Write-Error "   El destino '$destPath' no existe. En modo Solo Registro debe contener los archivos movidos previamente."
+            Write-Error (Get-AegisString 'profile.err_dest_missing_runtime' $destPath)
             $globalSuccess = $false
             continue
         }
         if ($actionType -eq 'MoveAndRegister' -and (Test-Path -LiteralPath $destPath -PathType Container)) {
             $existingDestinationItems = @(Get-ChildItem -LiteralPath $destPath -Force -ErrorAction Stop | Select-Object -First 1)
             if ($existingDestinationItems.Count -gt 0) {
-                Write-Error "   El destino '$destPath' ya contiene datos. Usa un destino vacio para permitir un rollback seguro."
+                Write-Error (Get-AegisString 'profile.err_dest_not_empty_runtime' $destPath)
                 $globalSuccess = $false
                 continue
             }
@@ -940,11 +942,11 @@ function Move-UserProfileFolders {
             if (-not (Test-Path $logDir)) { New-Item -Path $logDir -ItemType Directory -Force | Out-Null }
             $logFile = Join-Path $logDir "Move_$($op.Name).log"
 
-            Write-Host "   [MOVE SEGURO] Copiando antes de verificar..." -ForegroundColor Gray
+            Write-Host (Get-AegisString 'profile.console_safe_move_copy') -ForegroundColor Gray
             $args = @($srcPath, $destPath, '/E', '/XJ', '/COPY:DAT', '/DCOPY:T', '/MT:8', '/R:2', '/W:2', '/NP', "/LOG:$logFile")
             $copyResult = Invoke-AegisNativeProcess -FilePath 'robocopy.exe' -ArgumentList $args -TimeoutSeconds 43200 -ValidExitCodes @(0,1,2,3,4,5,6,7) -NoThrow
             if (-not $copyResult.Succeeded) {
-                Write-Error "   Robocopy fallo durante la copia (codigo $($copyResult.ExitCode))."
+                Write-Error (Get-AegisString 'profile.err_robocopy_copy' $copyResult.ExitCode)
                 $filesMoved = $false
                 $globalSuccess = $false
                 $relocationResults.Add([ordered]@{ Name=$op.Name; Status='CopyFailed'; ExitCode=$copyResult.ExitCode })
@@ -953,11 +955,11 @@ function Move-UserProfileFolders {
 
             try {
                 $verificationType = if ($verificationMode -eq 'Deep') { 'Deep' } else { 'Fast' }
-                Write-Host "   [VERIFICACION $($verificationType.ToUpper())] Validando todos los archivos..." -ForegroundColor Yellow
+                Write-Host (Get-AegisString 'profile.console_verifying' $verificationType.ToUpper()) -ForegroundColor Yellow
                 $removed = Remove-AegisVerifiedRelocationSources -SourcePath $srcPath -DestinationPath $destPath -VerificationType $verificationType -Confirm:$false
-                Write-Host "   [OK] $($removed.Count) archivo(s) verificados y retirados del origen." -ForegroundColor Green
+                Write-Host (Get-AegisString 'profile.console_verified_removed' $removed.Count) -ForegroundColor Green
             } catch {
-                Write-Warning "La verificacion o retirada segura fallo: $($_.Exception.Message)"
+                Write-Warning (Get-AegisString 'profile.warn_verify_remove_failed' $_.Exception.Message)
                 $filesMoved = $false
                 $globalSuccess = $false
                 $relocationResults.Add([ordered]@{ Name=$op.Name; Status='VerificationFailed'; Error=$_.Exception.Message })
@@ -1011,7 +1013,7 @@ function Move-UserProfileFolders {
                 if (Test-Path -LiteralPath $legacyShellFoldersPath) {
                     Set-ItemProperty -LiteralPath $legacyShellFoldersPath -Name $regName -Value $destPath -Type String -Force -ErrorAction SilentlyContinue
                 }
-                Write-Host "   Registro actualizado." -ForegroundColor Green
+                Write-Host (Get-AegisString 'profile.console_reg_updated') -ForegroundColor Green
                 
                 $srcIni = if ([string]::IsNullOrWhiteSpace([string]$srcPath)) { $null } else { Join-Path $srcPath "desktop.ini" }
                 $destIni = Join-Path $destPath "desktop.ini"
@@ -1029,15 +1031,15 @@ function Move-UserProfileFolders {
                 Write-Log -LogLevel ACTION -Message "Registro actualizado para $($op.Name) -> $destPath (API=$apiApplied)"
                 $relocationResults.Add([ordered]@{ Name=$op.Name; Status='Completed'; Destination=$destPath })
             } catch {
-                Write-Error "   Error actualizando registro: $_"
+                Write-Error (Get-AegisString 'profile.err_reg_update' $_)
                 $globalSuccess = $false
                 if ($actionType -eq 'MoveAndRegister' -and (Test-Path -LiteralPath $destPath)) {
-                    Write-Warning "   Intentando devolver los archivos al origen porque el Registro no pudo actualizarse..."
+                    Write-Warning (Get-AegisString 'profile.warn_rollback_start')
                     if (-not (Test-Path -LiteralPath $srcPath)) { New-Item -Path $srcPath -ItemType Directory -Force | Out-Null }
                     $rollbackArgs = @($destPath, $srcPath, '/MOVE', '/E', '/XJ', '/COPY:DAT', '/DCOPY:T', '/R:2', '/W:2', '/NP')
                     $rollbackProc = Invoke-AegisNativeProcess -FilePath 'robocopy.exe' -ArgumentList $rollbackArgs -TimeoutSeconds 43200 -ValidExitCodes @(0,1,2,3,4,5,6,7) -NoThrow
                     if (-not $rollbackProc.Succeeded) {
-                        Write-Error "   El rollback de archivos tambien fallo (codigo $($rollbackProc.ExitCode))."
+                        Write-Error (Get-AegisString 'profile.err_rollback_failed' $rollbackProc.ExitCode)
                     }
                 }
                 foreach ($rb in $regBackups) {
@@ -1062,7 +1064,7 @@ function Move-UserProfileFolders {
                 [Win32ConsoleUtils]::SetWindowPos($hWnd, [Win32ConsoleUtils]::HWND_NOTOPMOST, 0, 0, 0, 0, ([Win32ConsoleUtils]::SWP_NOMOVE -bor [Win32ConsoleUtils]::SWP_NOSIZE -bor [Win32ConsoleUtils]::SWP_SHOWWINDOW)) | Out-Null
             }
         } catch {}
-        Write-Host "`nRestaurando escritorio..." -ForegroundColor Yellow
+        Write-Host (Get-AegisString 'profile.console_restoring_desktop') -ForegroundColor Yellow
         Start-Sleep -Seconds 1
         Invoke-ExplorerRestart -Confirm:$false
     }
@@ -1072,15 +1074,18 @@ function Move-UserProfileFolders {
     [void](Complete-AegisOperationJournal -Journal $relocationJournal -Status $relocationStatus -Results @($relocationResults))
 
     if (-not $globalSuccess) {
-        Write-Warning "La reubicacion termino con errores. Revisa los mensajes y Logs antes de continuar."
+        Write-Warning (Get-AegisString 'profile.warn_ended_errors')
     } else {
-        Write-Host "`n[OK] Reubicacion finalizada correctamente." -ForegroundColor Green
+        Write-Host (Get-AegisString 'profile.console_completed') -ForegroundColor Green
     }
 
-    if (-not $NoPause) { Read-Host "`nPresiona Enter para volver..." | Out-Null }
+    if (-not $NoPause) {
+        Write-Host ""
+        Read-Host (Get-AegisString 'common.press_enter_back') | Out-Null
+    }
     return [PSCustomObject]@{
         Status = $relocationStatus
-        Message = if ($globalSuccess) { 'Reubicacion finalizada correctamente.' } else { 'La reubicacion termino con errores o resultados parciales.' }
+        Message = if ($globalSuccess) { Get-AegisString 'profile.res_completed' } else { Get-AegisString 'profile.res_partial' }
         Destination = $newBasePath
         SelectedCount = $foldersToProcess.Count
         CompletedCount = $completedRelocations

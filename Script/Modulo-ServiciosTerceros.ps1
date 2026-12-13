@@ -64,7 +64,7 @@ function Manage-ThirdPartyServices {
 
     # --- 1. CONFIGURACION DEL FORMULARIO ---
     $form = New-Object System.Windows.Forms.Form
-    $form.Text = "Aegis Phoenix - Servicios de Terceros (Apps)"
+    $form.Text = Get-AegisString 'thirdparty_services.form_title'
     $form.Size = New-Object System.Drawing.Size(980, 725) # Espacio para barra de progreso y estado
     $form.StartPosition = "CenterScreen"
     $form.FormBorderStyle = "FixedDialog"
@@ -74,14 +74,14 @@ function Manage-ThirdPartyServices {
 
     # --- 2. PANEL SUPERIOR ---
     $lblInfo = New-Object System.Windows.Forms.Label
-    $lblInfo.Text = "Gestion Inteligente de Servicios"
+    $lblInfo.Text = Get-AegisString 'thirdparty_services.lbl_heading'
     $lblInfo.Location = New-Object System.Drawing.Point(20, 15)
     $lblInfo.AutoSize = $true
     $lblInfo.Font = New-Object System.Drawing.Font("Segoe UI", 12, [System.Drawing.FontStyle]::Bold)
     $form.Controls.Add($lblInfo)
 
     $lblSub = New-Object System.Windows.Forms.Label
-    $lblSub.Text = "Detecta servicios no-Windows y permite optimizarlos."
+    $lblSub.Text = Get-AegisString 'thirdparty_services.lbl_subheading'
     $lblSub.Location = New-Object System.Drawing.Point(22, 40)
     $lblSub.AutoSize = $true
     $lblSub.ForeColor = [System.Drawing.Color]::Silver
@@ -89,7 +89,7 @@ function Manage-ThirdPartyServices {
 
     # -- BUSCADOR (NUEVO) --
     $lblSearch = New-Object System.Windows.Forms.Label
-    $lblSearch.Text = "Buscar:"
+    $lblSearch.Text = Get-AegisString 'thirdparty_services.lbl_search'
     $lblSearch.Location = New-Object System.Drawing.Point(400, 23)
     $lblSearch.AutoSize = $true
     $lblSearch.Font = New-Object System.Drawing.Font("Segoe UI", 10, [System.Drawing.FontStyle]::Bold)
@@ -104,7 +104,7 @@ function Manage-ThirdPartyServices {
     $form.Controls.Add($txtSearch)
 
     $btnRefresh = New-Object System.Windows.Forms.Button
-    $btnRefresh.Text = "Refrescar Datos"
+    $btnRefresh.Text = Get-AegisString 'thirdparty_services.btn_refresh'
     $btnRefresh.Location = New-Object System.Drawing.Point(700, 18)
     $btnRefresh.Size = New-Object System.Drawing.Size(150, 28)
     $btnRefresh.BackColor = [System.Drawing.Color]::FromArgb(60, 60, 60)
@@ -142,34 +142,34 @@ function Manage-ThirdPartyServices {
 
     # Columnas
     $colCheck = New-Object System.Windows.Forms.DataGridViewCheckBoxColumn
-    $colCheck.HeaderText = "X"
+    $colCheck.HeaderText = Get-AegisString 'thirdparty_services.col_check'
     $colCheck.Width = 30
     $colCheck.Name = "Check"
     $grid.Columns.Add($colCheck) | Out-Null
 
     $colName = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
-    $colName.HeaderText = "Nombre del Servicio"
+    $colName.HeaderText = Get-AegisString 'thirdparty_services.col_name'
     $colName.Name = "DisplayName"
     $colName.ReadOnly = $true
     $colName.Width = 300
     $grid.Columns.Add($colName) | Out-Null
 
     $colStatus = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
-    $colStatus.HeaderText = "Estado"
+    $colStatus.HeaderText = Get-AegisString 'thirdparty_services.col_status'
     $colStatus.Name = "Status"
     $colStatus.ReadOnly = $true
     $colStatus.Width = 100
     $grid.Columns.Add($colStatus) | Out-Null
 
     $colMode = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
-    $colMode.HeaderText = "Inicio"
+    $colMode.HeaderText = Get-AegisString 'thirdparty_services.col_startup'
     $colMode.Name = "StartMode"
     $colMode.ReadOnly = $true
     $colMode.Width = 100
     $grid.Columns.Add($colMode) | Out-Null
 
     $colBackup = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
-    $colBackup.HeaderText = "Backup"
+    $colBackup.HeaderText = Get-AegisString 'thirdparty_services.col_backup'
     $colBackup.Name = "BackupState"
     $colBackup.ReadOnly = $true
     $colBackup.Width = 120
@@ -185,14 +185,14 @@ function Manage-ThirdPartyServices {
 
     # --- 4. PANEL DE DESCRIPCION ---
     $grpDesc = New-Object System.Windows.Forms.GroupBox
-    $grpDesc.Text = "Detalles"
+    $grpDesc.Text = Get-AegisString 'thirdparty_services.grp_details'
     $grpDesc.ForeColor = [System.Drawing.Color]::Silver
     $grpDesc.Location = New-Object System.Drawing.Point(20, 500)
     $grpDesc.Size = New-Object System.Drawing.Size(920, 60)
     $form.Controls.Add($grpDesc)
 
     $lblDesc = New-Object System.Windows.Forms.Label
-    $lblDesc.Text = "Selecciona un servicio..."
+    $lblDesc.Text = Get-AegisString 'thirdparty_services.lbl_desc_placeholder'
     $lblDesc.Location = New-Object System.Drawing.Point(10, 20)
     $lblDesc.Size = New-Object System.Drawing.Size(900, 30)
     $lblDesc.ForeColor = [System.Drawing.Color]::White
@@ -200,7 +200,7 @@ function Manage-ThirdPartyServices {
 
     # --- 5. BOTONES DE ACCION ---
     $btnDisable = New-Object System.Windows.Forms.Button
-    $btnDisable.Text = "DESHABILITAR (Optimizar)"
+    $btnDisable.Text = Get-AegisString 'thirdparty_services.btn_disable'
     $btnDisable.Location = New-Object System.Drawing.Point(670, 580)
     $btnDisable.Size = New-Object System.Drawing.Size(270, 40)
     $btnDisable.BackColor = [System.Drawing.Color]::Crimson
@@ -210,7 +210,7 @@ function Manage-ThirdPartyServices {
     $form.Controls.Add($btnDisable)
 
     $btnRestore = New-Object System.Windows.Forms.Button
-    $btnRestore.Text = "RESTAURAR A ESTADO ORIGINAL"
+    $btnRestore.Text = Get-AegisString 'thirdparty_services.btn_restore'
     $btnRestore.Location = New-Object System.Drawing.Point(380, 580)
     $btnRestore.Size = New-Object System.Drawing.Size(270, 40)
     $btnRestore.BackColor = [System.Drawing.Color]::SeaGreen
@@ -220,7 +220,7 @@ function Manage-ThirdPartyServices {
     $form.Controls.Add($btnRestore)
 
     $btnSelectAll = New-Object System.Windows.Forms.Button
-    $btnSelectAll.Text = "Marcar Todo"
+    $btnSelectAll.Text = Get-AegisString 'thirdparty_services.btn_select_all'
     $btnSelectAll.Location = New-Object System.Drawing.Point(20, 585)
     $btnSelectAll.Size = New-Object System.Drawing.Size(100, 30)
     $btnSelectAll.BackColor = [System.Drawing.Color]::FromArgb(60, 60, 60)
@@ -228,7 +228,7 @@ function Manage-ThirdPartyServices {
     $form.Controls.Add($btnSelectAll)
 
     $lblStatus = New-Object System.Windows.Forms.Label
-    $lblStatus.Text = "Listo."
+    $lblStatus.Text = Get-AegisString 'thirdparty_services.status_ready'
     $lblStatus.Location = New-Object System.Drawing.Point(20, 628)
     $lblStatus.AutoSize = $true
     $lblStatus.ForeColor = [System.Drawing.Color]::Yellow
@@ -278,8 +278,8 @@ function Manage-ThirdPartyServices {
             
             # Estado Visual (Logica de Colores)
             if ($svc.StartMode -eq 'Disabled') {
-                $row.Cells["StartMode"].Value = "Deshabilitado"
-                $row.Cells["Status"].Value = "Inactivo"
+                $row.Cells["StartMode"].Value = Get-AegisString 'thirdparty_services.startup_disabled'
+                $row.Cells["Status"].Value = Get-AegisString 'thirdparty_services.state_inactive'
                 
                 # Rojo solo para el texto de estado
                 $row.Cells["StartMode"].Style.ForeColor = [System.Drawing.Color]::Salmon
@@ -289,10 +289,10 @@ function Manage-ThirdPartyServices {
                 $row.Cells["StartMode"].Style.ForeColor = [System.Drawing.Color]::White
 
                 if ($svc.State -eq 'Running') {
-                    $row.Cells["Status"].Value = "Ejecutando"
+                    $row.Cells["Status"].Value = Get-AegisString 'thirdparty_services.state_running'
                     $row.Cells["Status"].Style.ForeColor = [System.Drawing.Color]::LightGreen
                 } else {
-                    $row.Cells["Status"].Value = "Detenido"
+                    $row.Cells["Status"].Value = Get-AegisString 'thirdparty_services.state_stopped'
                     $row.Cells["Status"].Style.ForeColor = [System.Drawing.Color]::White
                 }
             }
@@ -313,7 +313,7 @@ function Manage-ThirdPartyServices {
     # --- LOGICA 2: CARGA DE DATOS (Lento - Solo al inicio/refrescar) ---
     $RefreshData = {
         & $SetBusy -Busy $true
-        $lblStatus.Text = "Escaneando servicios de terceros y verificando firmas digitales..."
+        $lblStatus.Text = Get-AegisString 'thirdparty_services.status_scanning'
         $lblStatus.ForeColor = [System.Drawing.Color]::Yellow
         $progressBar.Style = "Marquee"
         $progressBar.MarqueeAnimationSpeed = 30
@@ -337,8 +337,8 @@ function Manage-ThirdPartyServices {
             } catch {
                 $aborted = $true
                 [System.Windows.Forms.MessageBox]::Show(
-                    "El respaldo de servicios esta dañado o no es JSON valido.`nNo se modificara ni sobrescribira:`n$backupFile`n`n$($_.Exception.Message)",
-                    "Respaldo invalido", 0, 16) | Out-Null
+                    (Get-AegisString 'thirdparty_services.err_corrupt_backup' $backupFile $_.Exception.Message),
+                    (Get-AegisString 'thirdparty_services.err_corrupt_backup_title'), 0, 16) | Out-Null
                 Write-Log -LogLevel ERROR -Message "SERVICIOS: Backup JSON invalido: $($_.Exception.Message)"
                 return
             }
@@ -380,7 +380,7 @@ function Manage-ThirdPartyServices {
                             }
                             $signature = $signatureCache[$exePath]
                         }
-                        $publisher = if ($signature -and $signature.SignerCertificate) { [string]$signature.SignerCertificate.Subject } else { 'No verificado' }
+                        $publisher = if ($signature -and $signature.SignerCertificate) { [string]$signature.SignerCertificate.Subject } else { Get-AegisString 'thirdparty_services.publisher_unverified' }
                         $microsoftSigned = $signature -and $signature.Status -eq 'Valid' -and $publisher -match 'Microsoft (Corporation|Windows|Code Signing)'
                         # Evitar clasificar binarios de Windows System32/SysWOW64 sin firma embebida como terceros
                         $isCoreWindowsBinary = ($exePath -match $systemRootRegex) -and ($null -eq $signature -or $signature.Status -ne 'NotSigned')
@@ -392,7 +392,7 @@ function Manage-ThirdPartyServices {
                 $progressBar.Value = [Math]::Min($scanIdx, $progressBar.Maximum)
                 if (($swUi.ElapsedMilliseconds - $lastUiMs) -ge 100 -or $scanIdx -eq $allWinSvcs.Count) {
                     $lastUiMs = $swUi.ElapsedMilliseconds
-                    $lblStatus.Text = "Analizando servicios ($scanIdx/$($allWinSvcs.Count))..."
+                    $lblStatus.Text = Get-AegisString 'thirdparty_services.status_analyzing' $scanIdx $allWinSvcs.Count
                     $form.Refresh()
                     [System.Windows.Forms.Application]::DoEvents()
                 }
@@ -400,7 +400,7 @@ function Manage-ThirdPartyServices {
             $services = @($detected | Sort-Object DisplayName)
         } catch {
             $aborted = $true
-            [System.Windows.Forms.MessageBox]::Show("No se pudieron consultar los servicios: $($_.Exception.Message)", "Error", 0, 16) | Out-Null
+            [System.Windows.Forms.MessageBox]::Show((Get-AegisString 'thirdparty_services.err_query_failed' $_.Exception.Message), (Get-AegisString 'common.error'), 0, 16) | Out-Null
             return
         }
 
@@ -438,7 +438,7 @@ function Manage-ThirdPartyServices {
                 Write-AegisJsonAtomic -InputObject $backupCache -Path $backupFile
             } catch {
                 $aborted = $true
-                [System.Windows.Forms.MessageBox]::Show("No se pudo guardar el respaldo: $($_.Exception.Message)", "Error", 0, 16) | Out-Null
+                [System.Windows.Forms.MessageBox]::Show((Get-AegisString 'thirdparty_services.err_save_backup' $_.Exception.Message), (Get-AegisString 'common.error'), 0, 16) | Out-Null
                 Write-Log -LogLevel ERROR -Message "SERVICIOS: Error guardando backup: $($_.Exception.Message)"
                 return
             }
@@ -452,7 +452,7 @@ function Manage-ThirdPartyServices {
 
         if (-not $aborted) {
             & $RenderGrid
-            $lblStatus.Text = "Servicios de terceros detectados: $($cachedServiceList.Count)"
+            $lblStatus.Text = Get-AegisString 'thirdparty_services.status_detected' $cachedServiceList.Count
             $lblStatus.ForeColor = [System.Drawing.Color]::LightGreen
         }
     }
@@ -471,8 +471,8 @@ function Manage-ThirdPartyServices {
             
             if (-not [string]::IsNullOrEmpty($name) -and $liveServiceCache.ContainsKey($name)) {
                 $desc = $liveServiceCache[$name].Description
-                if ([string]::IsNullOrWhiteSpace($desc)) { $desc = "Sin descripcion disponible." }
-                $lblDesc.Text = "$desc | Editor: $($liveServiceCache[$name].Publisher) | Firma: $($liveServiceCache[$name].SignatureStatus)"
+                if ([string]::IsNullOrWhiteSpace($desc)) { $desc = Get-AegisString 'thirdparty_services.desc_unavailable' }
+                $lblDesc.Text = Get-AegisString 'thirdparty_services.details_format' $desc $liveServiceCache[$name].Publisher $liveServiceCache[$name].SignatureStatus
             }
         }
     })
@@ -496,27 +496,31 @@ function Manage-ThirdPartyServices {
         }
 
         if ($targets.Count -eq 0) {
-            [System.Windows.Forms.MessageBox]::Show("No has marcado ningun servicio.", "Aviso", 0, 48) | Out-Null
+            [System.Windows.Forms.MessageBox]::Show((Get-AegisString 'thirdparty_services.msg_none_selected'), (Get-AegisString 'common.notice'), 0, 48) | Out-Null
             return
         }
 
         try {
             $impacts = @($targets | ForEach-Object { Get-AegisServiceDisableImpact -Name $_ })
         } catch {
-            [System.Windows.Forms.MessageBox]::Show("No se pudo evaluar el impacto de los servicios seleccionados:`n$($_.Exception.Message)", "Error", 0, 16) | Out-Null
+            [System.Windows.Forms.MessageBox]::Show((Get-AegisString 'thirdparty_services.msg_impact_error' $_.Exception.Message), (Get-AegisString 'common.error'), 0, 16) | Out-Null
             return
         }
         if ($ActionType -eq 'Disable' -and @($impacts | Where-Object IsCritical).Count -gt 0) {
-            [System.Windows.Forms.MessageBox]::Show('La seleccion contiene un servicio esencial protegido.', 'Operacion cancelada', 0, 16) | Out-Null
+            [System.Windows.Forms.MessageBox]::Show((Get-AegisString 'thirdparty_services.msg_protected_cancel'), (Get-AegisString 'common.cancelled'), 0, 16) | Out-Null
             return
         }
         $dependentNames = @($impacts | ForEach-Object ActiveDependents | Sort-Object -Unique)
         if ($ActionType -eq 'Disable' -and $dependentNames.Count -gt 0) {
-            if ([System.Windows.Forms.MessageBox]::Show("Dependientes activos: $($dependentNames -join ', ')`n`nContinuar?", 'Impacto de dependencias', 4, 48) -ne 'Yes') { return }
+            if ([System.Windows.Forms.MessageBox]::Show((Get-AegisString 'thirdparty_services.msg_dep_warning' ($dependentNames -join ', ')), (Get-AegisString 'thirdparty_services.msg_dep_title'), 4, 48) -ne 'Yes') { return }
         }
 
-        $msg = if ($ActionType -eq 'Disable') { "Deshabilitar" } else { "Restaurar" }
-        if ([System.Windows.Forms.MessageBox]::Show("Seguro de $msg $($targets.Count) servicios?", "Confirmar", 4, 32) -ne 'Yes') { return }
+        $confirmPrompt = if ($ActionType -eq 'Disable') {
+            Get-AegisString 'thirdparty_services.confirm_disable' $targets.Count
+        } else {
+            Get-AegisString 'thirdparty_services.confirm_restore' $targets.Count
+        }
+        if ([System.Windows.Forms.MessageBox]::Show($confirmPrompt, (Get-AegisString 'common.confirm'), 4, 32) -ne 'Yes') { return }
 
         & $SetBusy -Busy $true
         $progressBar.Style = "Continuous"
@@ -537,7 +541,7 @@ function Manage-ThirdPartyServices {
             $journal = New-AegisOperationJournal -Module 'ServiciosTerceros' -Action $ActionType -Targets $targets -Metadata @{ Snapshots=@($snapshots.Values) }
 
             foreach ($svcName in $targets) {
-                $lblStatus.Text = "Procesando ($($doneCount + 1)/$($targets.Count)): $svcName..."
+                $lblStatus.Text = Get-AegisString 'thirdparty_services.status_processing' ($doneCount + 1) $targets.Count $svcName
                 $lblStatus.ForeColor = [System.Drawing.Color]::Cyan
                 $form.Refresh()
                 [System.Windows.Forms.Application]::DoEvents()
@@ -560,7 +564,7 @@ function Manage-ThirdPartyServices {
                             }
                         }
                     } else {
-                        if (-not $backupCache.ContainsKey($svcName)) { throw "No existe respaldo para este servicio." }
+                        if (-not $backupCache.ContainsKey($svcName)) { throw (Get-AegisString 'thirdparty_services.err_no_backup') }
                         $backupEntry = $backupCache[$svcName]
                         $originalMode = ConvertTo-AegisServiceStartupType $backupCache[$svcName].StartupType
                         Set-Service -Name $svcName -StartupType $originalMode -ErrorAction Stop
@@ -617,18 +621,18 @@ function Manage-ThirdPartyServices {
         # Refrescamos datos completos para ver cambios reales
         & $RefreshData
         $resultLines = [System.Collections.Generic.List[string]]::new()
-        $resultLines.Add("Servicios modificados correctamente: $successCount")
+        $resultLines.Add((Get-AegisString 'thirdparty_services.res_modified' $successCount))
         if ($pendingReboot.Count -gt 0) {
-            $resultLines.Add("Pendientes de reinicio (en uso o no detenibles en vivo): $($pendingReboot -join ', ')")
+            $resultLines.Add((Get-AegisString 'thirdparty_services.res_pending_reboot' ($pendingReboot -join ', ')))
         }
         if ($failedServices.Count -gt 0) {
-            $resultLines.Add("Con error ($($failedServices.Count)): $($failedServices -join ', ')")
-            $resultLines.Add("Revisa Logs\Registro.log para mas detalles.")
+            $resultLines.Add((Get-AegisString 'thirdparty_services.res_failed' $failedServices.Count ($failedServices -join ', ')))
+            $resultLines.Add((Get-AegisString 'thirdparty_services.res_check_log'))
         } elseif ($errorCount -gt 0) {
-            $resultLines.Add("Ocurrieron $errorCount error(es). Revisa Logs\Registro.log.")
+            $resultLines.Add((Get-AegisString 'thirdparty_services.res_errors_generic' $errorCount))
         }
         $resultIcon = if ($errorCount -eq 0 -and $pendingReboot.Count -eq 0) { 64 } else { 48 }
-        [System.Windows.Forms.MessageBox]::Show(($resultLines -join "`n`n"), "Servicios", 0, $resultIcon) | Out-Null
+        [System.Windows.Forms.MessageBox]::Show(($resultLines -join "`n`n"), (Get-AegisString 'thirdparty_services.msg_title'), 0, $resultIcon) | Out-Null
     }
 
     $grid.Add_KeyDown({

@@ -115,7 +115,7 @@ function Get-RemovableApps {
             }
         }
     } catch {
-        Write-Warning "Error al listar apps: $_"
+        Write-Warning (Get-AegisString 'apps.bloat_warn_list' $_)
     }
     
     return $apps | Sort-Object @{Expression={$_.Status -eq 'Recommended'}; Descending=$true}, Name
@@ -127,7 +127,7 @@ function Show-BloatwareMenu {
 
     # --- 1. CONFIGURACION DEL FORMULARIO ---
     $form = New-Object System.Windows.Forms.Form
-    $form.Text = "Aegis Phoenix - Gestor de Aplicaciones (Bloatware)"
+    $form.Text = Get-AegisString 'apps.bloat_form_title'
     $form.Size = New-Object System.Drawing.Size(1050, 780)
     $form.StartPosition = "CenterScreen"
     $form.FormBorderStyle = "FixedDialog"
@@ -139,7 +139,7 @@ function Show-BloatwareMenu {
     
     # FILA 1: Origen y Escaneo
     $lblTitle = New-Object System.Windows.Forms.Label
-    $lblTitle.Text = "Fuente:"
+    $lblTitle.Text = Get-AegisString 'apps.bloat_lbl_source'
     $lblTitle.Font = New-Object System.Drawing.Font("Segoe UI", 10, [System.Drawing.FontStyle]::Bold)
     $lblTitle.Location = New-Object System.Drawing.Point(20, 23)
     $lblTitle.AutoSize = $true
@@ -152,14 +152,14 @@ function Show-BloatwareMenu {
     $cmbType.FlatStyle = "Flat"
     $cmbType.BackColor = [System.Drawing.Color]::FromArgb(45, 45, 48)
     $cmbType.ForeColor = [System.Drawing.Color]::White
-    $cmbType.Items.Add("Bloatware Microsoft (Sistema)") | Out-Null
-    $cmbType.Items.Add("Bloatware Terceros (Preinstalado)") | Out-Null
-    $cmbType.Items.Add("Mis Apps (Usuario Actual)") | Out-Null
+    $cmbType.Items.Add((Get-AegisString 'apps.bloat_src_microsoft')) | Out-Null
+    $cmbType.Items.Add((Get-AegisString 'apps.bloat_src_thirdparty_all')) | Out-Null
+    $cmbType.Items.Add((Get-AegisString 'apps.bloat_src_thirdparty_user')) | Out-Null
     $cmbType.SelectedIndex = 0
     $form.Controls.Add($cmbType)
 
     $btnScan = New-Object System.Windows.Forms.Button
-    $btnScan.Text = "ESCANEAR"
+    $btnScan.Text = Get-AegisString 'apps.bloat_btn_scan'
     $btnScan.Location = New-Object System.Drawing.Point(410, 18)
     $btnScan.Size = New-Object System.Drawing.Size(120, 28)
     $btnScan.BackColor = [System.Drawing.Color]::FromArgb(60, 60, 60)
@@ -170,7 +170,7 @@ function Show-BloatwareMenu {
 
     # FILA 2: Filtros de Visualizacion (NUEVO)
     $lblSearch = New-Object System.Windows.Forms.Label
-    $lblSearch.Text = "Buscar:"
+    $lblSearch.Text = Get-AegisString 'apps.lbl_search'
     $lblSearch.Location = New-Object System.Drawing.Point(20, 63)
     $lblSearch.AutoSize = $true
     $lblSearch.Font = New-Object System.Drawing.Font("Segoe UI", 10, [System.Drawing.FontStyle]::Bold)
@@ -186,7 +186,7 @@ function Show-BloatwareMenu {
 
     # Checkbox para mostrar/ocultar protegidos
     $chkShowProtected = New-Object System.Windows.Forms.CheckBox
-    $chkShowProtected.Text = "Mostrar Apps Protegidas (Sistema)"
+    $chkShowProtected.Text = Get-AegisString 'apps.bloat_chk_show_protected'
     $chkShowProtected.Location = New-Object System.Drawing.Point(410, 60)
     $chkShowProtected.Width = 250
     $chkShowProtected.AutoSize = $true
@@ -224,27 +224,27 @@ function Show-BloatwareMenu {
 
     # Columnas
     $colCheck = New-Object System.Windows.Forms.DataGridViewCheckBoxColumn
-    $colCheck.HeaderText = "X"
+    $colCheck.HeaderText = Get-AegisString 'apps.col_check'
     $colCheck.Width = 30
     $colCheck.Name = "Check"
     $grid.Columns.Add($colCheck) | Out-Null
 
     $colName = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
-    $colName.HeaderText = "Nombre de la Aplicacion"
+    $colName.HeaderText = Get-AegisString 'apps.bloat_col_name'
     $colName.Name = "DisplayName"
     $colName.ReadOnly = $true
     $colName.Width = 350
     $grid.Columns.Add($colName) | Out-Null
     
     $colVer = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
-    $colVer.HeaderText = "Version"
+    $colVer.HeaderText = Get-AegisString 'apps.bloat_col_version'
     $colVer.Name = "Version"
     $colVer.ReadOnly = $true
     $colVer.Width = 100
     $grid.Columns.Add($colVer) | Out-Null
 
     $colStatus = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
-    $colStatus.HeaderText = "Clasificacion"
+    $colStatus.HeaderText = Get-AegisString 'apps.bloat_col_status'
     $colStatus.Width = 150
     $colStatus.Name = "StatusDesc"
     $colStatus.ReadOnly = $true
@@ -260,7 +260,7 @@ function Show-BloatwareMenu {
 
     # --- MENU CONTEXTUAL ---
     $ctxMenu = New-Object System.Windows.Forms.ContextMenuStrip
-    $itemGoogle = $ctxMenu.Items.Add("Buscar en Google (Que es esto?)")
+    $itemGoogle = $ctxMenu.Items.Add((Get-AegisString 'apps.bloat_ctx_google'))
     $itemGoogle.Add_Click({
         if ($grid.SelectedRows.Count -gt 0) {
             $appName = [string]$grid.SelectedRows[0].Cells["DisplayName"].Value
@@ -272,7 +272,7 @@ function Show-BloatwareMenu {
 
     # --- 4. AREA DE ESTADO ---
     $lblStatus = New-Object System.Windows.Forms.Label
-    $lblStatus.Text = "Listo. Selecciona 'Escanear' para comenzar."
+    $lblStatus.Text = Get-AegisString 'apps.bloat_status_ready'
     $lblStatus.Location = New-Object System.Drawing.Point(20, 560)
     $lblStatus.AutoSize = $true
     $lblStatus.ForeColor = [System.Drawing.Color]::Yellow
@@ -286,7 +286,7 @@ function Show-BloatwareMenu {
     $form.Controls.Add($progressBar)
 
     $chkDeepClean = New-Object System.Windows.Forms.CheckBox
-    $chkDeepClean.Text = "Eliminar tambien datos del usuario actual (no recuperables)"
+    $chkDeepClean.Text = Get-AegisString 'apps.bloat_chk_deep_clean'
     $chkDeepClean.Location = New-Object System.Drawing.Point(20, 600)
     $chkDeepClean.AutoSize = $true
     $chkDeepClean.ForeColor = [System.Drawing.Color]::Silver
@@ -295,7 +295,7 @@ function Show-BloatwareMenu {
 
     # --- 5. BOTONES DE ACCION ---
     $btnSelectAll = New-Object System.Windows.Forms.Button
-    $btnSelectAll.Text = "Todo"
+    $btnSelectAll.Text = Get-AegisString 'apps.bloat_btn_select_all'
     $btnSelectAll.Location = New-Object System.Drawing.Point(20, 630)
     $btnSelectAll.Size = New-Object System.Drawing.Size(60, 40)
     $btnSelectAll.BackColor = [System.Drawing.Color]::FromArgb(60, 60, 60)
@@ -303,7 +303,7 @@ function Show-BloatwareMenu {
     $form.Controls.Add($btnSelectAll)
 
     $btnSelectRec = New-Object System.Windows.Forms.Button
-    $btnSelectRec.Text = "Marcar Recomendados"
+    $btnSelectRec.Text = Get-AegisString 'apps.bloat_btn_select_rec'
     $btnSelectRec.Location = New-Object System.Drawing.Point(90, 630)
     $btnSelectRec.Size = New-Object System.Drawing.Size(160, 40)
     $btnSelectRec.BackColor = [System.Drawing.Color]::FromArgb(60, 60, 60)
@@ -312,7 +312,7 @@ function Show-BloatwareMenu {
     $form.Controls.Add($btnSelectRec)
 
     $btnExport = New-Object System.Windows.Forms.Button
-    $btnExport.Text = "Exportar Lista"
+    $btnExport.Text = Get-AegisString 'apps.bloat_btn_export'
     $btnExport.Location = New-Object System.Drawing.Point(260, 630)
     $btnExport.Size = New-Object System.Drawing.Size(120, 40)
     $btnExport.BackColor = [System.Drawing.Color]::FromArgb(50, 50, 50)
@@ -321,7 +321,7 @@ function Show-BloatwareMenu {
     $form.Controls.Add($btnExport)
 
     $btnRestoreApp = New-Object System.Windows.Forms.Button
-    $btnRestoreApp.Text = "Restaurar AppX"
+    $btnRestoreApp.Text = Get-AegisString 'apps.bloat_btn_restore_app'
     $btnRestoreApp.Location = New-Object System.Drawing.Point(390, 630)
     $btnRestoreApp.Size = New-Object System.Drawing.Size(120, 40)
     $btnRestoreApp.BackColor = [System.Drawing.Color]::SteelBlue
@@ -330,7 +330,7 @@ function Show-BloatwareMenu {
     $form.Controls.Add($btnRestoreApp)
 
     $btnRestoreStore = New-Object System.Windows.Forms.Button
-    $btnRestoreStore.Text = "REPARAR TIENDA"
+    $btnRestoreStore.Text = Get-AegisString 'apps.bloat_btn_restore_store'
     $btnRestoreStore.Location = New-Object System.Drawing.Point(520, 630)
     $btnRestoreStore.Size = New-Object System.Drawing.Size(180, 40)
     $btnRestoreStore.BackColor = [System.Drawing.Color]::Teal
@@ -340,7 +340,7 @@ function Show-BloatwareMenu {
     $form.Controls.Add($btnRestoreStore)
 
     $btnRemove = New-Object System.Windows.Forms.Button
-    $btnRemove.Text = "ELIMINAR SELECCIONADOS"
+    $btnRemove.Text = Get-AegisString 'apps.bloat_btn_remove'
     $btnRemove.Location = New-Object System.Drawing.Point(710, 630)
     $btnRemove.Size = New-Object System.Drawing.Size(300, 40)
     $btnRemove.BackColor = [System.Drawing.Color]::Crimson
@@ -381,16 +381,16 @@ function Show-BloatwareMenu {
             $row.Cells["RealObject"].Value = $app 
             
             if ($app.Status -eq 'Protected') {
-                $row.Cells["StatusDesc"].Value = "SISTEMA (Protegido)"
+                $row.Cells["StatusDesc"].Value = Get-AegisString 'apps.bloat_status_protected'
                 $row.DefaultCellStyle.ForeColor = [System.Drawing.Color]::LightGreen
                 $row.Cells["Check"].ReadOnly = $true 
             }
             elseif ($app.Status -eq 'Recommended') {
-                $row.Cells["StatusDesc"].Value = "BLOATWARE"
+                $row.Cells["StatusDesc"].Value = Get-AegisString 'apps.bloat_status_recommended'
                 $row.DefaultCellStyle.ForeColor = [System.Drawing.Color]::Orange
             }
             else {
-                $row.Cells["StatusDesc"].Value = "Usuario / Opcional"
+                $row.Cells["StatusDesc"].Value = Get-AegisString 'apps.bloat_status_normal'
                 $row.DefaultCellStyle.ForeColor = [System.Drawing.Color]::White
             }
         }
@@ -398,7 +398,7 @@ function Show-BloatwareMenu {
         $grid.ClearSelection()
         
         $count = $filtered.Count
-        $lblStatus.Text = "Aplicaciones listadas: $count"
+        $lblStatus.Text = Get-AegisString 'apps.bloat_status_listed' $count
         $btnRemove.Enabled = ($count -gt 0)
     }
 
@@ -420,7 +420,7 @@ function Show-BloatwareMenu {
     }
 
     $PerformScan = {
-        $lblStatus.Text = "Escaneando aplicaciones... Por favor espera."
+        $lblStatus.Text = Get-AegisString 'apps.bloat_status_scanning'
         $lblStatus.ForeColor = [System.Drawing.Color]::Yellow
         & $SetBloatBusy -Busy $true
         $progressBar.Style = "Marquee"
@@ -465,12 +465,12 @@ function Show-BloatwareMenu {
     $btnExport.Add_Click({
         $sfd = New-Object System.Windows.Forms.SaveFileDialog
         try {
-            $sfd.Filter = "Texto (*.txt)|*.txt"
-            $sfd.FileName = "Lista_Apps_$(Get-Date -Format 'yyyyMMdd').txt"
+            $sfd.Filter = Get-AegisString 'apps.bloat_export_filter'
+            $sfd.FileName = Get-AegisString 'apps.bloat_export_filename' (Get-Date -Format 'yyyyMMdd')
             if ($sfd.ShowDialog() -eq 'OK') {
                 $lines = $appState.Cache | Select-Object Name, Version, Publisher, Status
                 $lines | Out-File -LiteralPath $sfd.FileName -Encoding UTF8
-                [System.Windows.Forms.MessageBox]::Show("Lista exportada.", "Exito", 0, 64) | Out-Null
+                [System.Windows.Forms.MessageBox]::Show((Get-AegisString 'apps.bloat_export_ok'), (Get-AegisString 'apps.bloat_msg_success'), 0, 64) | Out-Null
             }
         } finally {
             $sfd.Dispose()
@@ -478,9 +478,9 @@ function Show-BloatwareMenu {
     })
 
     $btnRestoreStore.Add_Click({
-        if ([System.Windows.Forms.MessageBox]::Show("Primero se intentara volver a registrar Microsoft Store si sus archivos siguen instalados. Si el paquete ya no existe, se intentara instalar desde la fuente msstore mediante Winget.`n`nContinuar?", "Reparar Tienda", 'YesNo', 'Warning') -eq 'Yes') {
+        if ([System.Windows.Forms.MessageBox]::Show((Get-AegisString 'apps.bloat_store_confirm'), (Get-AegisString 'apps.bloat_store_confirm_title'), 'YesNo', 'Warning') -eq 'Yes') {
             $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
-            $lblStatus.Text = "Restaurando Microsoft Store..."
+            $lblStatus.Text = Get-AegisString 'apps.bloat_store_restoring'
             [System.Windows.Forms.Application]::DoEvents()
             
             try {
@@ -495,12 +495,12 @@ function Show-BloatwareMenu {
                 } elseif (Test-AegisCapability -Command 'winget.exe') {
                     Invoke-AegisNativeProcess -FilePath 'winget.exe' -ArgumentList @('install','--id','9WZDNCRFJBMP','--source','msstore','--accept-source-agreements','--accept-package-agreements') -TimeoutSeconds 1800 | Out-Null
                 } else {
-                    throw "Microsoft Store ya no esta instalada y Winget no esta disponible para intentar recuperarla."
+                    throw (Get-AegisString 'apps.bloat_store_unavailable')
                 }
                 & $PerformScan
-                [System.Windows.Forms.MessageBox]::Show("Reparacion completada. Reinicia el PC y verifica Microsoft Store.", "Info", 0, 64) | Out-Null
+                [System.Windows.Forms.MessageBox]::Show((Get-AegisString 'apps.bloat_store_ok'), (Get-AegisString 'apps.bloat_msg_info'), 0, 64) | Out-Null
             } catch {
-                [System.Windows.Forms.MessageBox]::Show("Error al restaurar: $_", "Error", 0, 16) | Out-Null
+                [System.Windows.Forms.MessageBox]::Show((Get-AegisString 'apps.bloat_store_err' $_), (Get-AegisString 'common.error'), 0, 16) | Out-Null
             } finally {
                 $form.Cursor = [System.Windows.Forms.Cursors]::Default
             }
@@ -508,15 +508,15 @@ function Show-BloatwareMenu {
     })
 
     $btnRestoreApp.Add_Click({
-        $manifestPaths = Select-PathDialog -DialogType 'File' -Title 'Selecciona un manifiesto AppX respaldado' -Filter 'Manifiestos JSON (*.json)|*.json' -SingleFile
+        $manifestPaths = Select-PathDialog -DialogType 'File' -Title (Get-AegisString 'apps.bloat_restore_title') -Filter (Get-AegisString 'apps.bloat_restore_filter') -SingleFile
         if (-not $manifestPaths) { return }
         $manifestPath = [string]$manifestPaths[0]
         $journal = $null
         try {
-            if ((Get-Item -LiteralPath $manifestPath -ErrorAction Stop).Length -gt 1MB) { throw 'El manifiesto excede 1 MB.' }
+            if ((Get-Item -LiteralPath $manifestPath -ErrorAction Stop).Length -gt 1MB) { throw (Get-AegisString 'apps.bloat_err_manifest_size') }
             $manifest = Get-Content -LiteralPath $manifestPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
             if ([int]$manifest.SchemaVersion -ne 1 -or [string]::IsNullOrWhiteSpace([string]$manifest.Name)) {
-                throw 'Manifiesto AppX incompleto o incompatible.'
+                throw (Get-AegisString 'apps.bloat_err_manifest_invalid')
             }
             $journal = New-AegisOperationJournal -Module 'Aplicaciones' -Action 'Restore-Appx' -Targets @([string]$manifest.Name) -Metadata @{ Manifest=$manifestPath }
             $restoredCurrentUser = $false
@@ -532,13 +532,13 @@ function Show-BloatwareMenu {
                     $installLocation.Equals($_, [StringComparison]::OrdinalIgnoreCase) -or
                     $installLocation.StartsWith($_ + '\', [StringComparison]::OrdinalIgnoreCase)
                 }).Count -gt 0
-                if (-not $isAllowed) { throw 'La ubicacion AppX respaldada no pertenece a un directorio de paquetes de Windows.' }
+                if (-not $isAllowed) { throw (Get-AegisString 'apps.bloat_err_install_loc') }
                 $appxManifestPath = Join-Path $installLocation 'AppXManifest.xml'
                 if (Test-Path -LiteralPath $appxManifestPath -PathType Leaf) {
                     $appxXml = Read-AegisSafeXml -Path $appxManifestPath -MaxCharacters 5242880
                     if ($appxXml.DocumentElement.LocalName -ne 'Package' -or
                         $appxXml.DocumentElement.NamespaceURI -notmatch '^http://schemas\.microsoft\.com/appx/manifest/') {
-                        throw 'El AppXManifest.xml no tiene el esquema esperado.'
+                        throw (Get-AegisString 'apps.bloat_err_manifest_xml')
                     }
                     Add-AppxPackage -DisableDevelopmentMode -Register $appxManifestPath -ErrorAction Stop
                     $restoredCurrentUser = $true
@@ -556,23 +556,23 @@ function Show-BloatwareMenu {
                     $packageAllowed = @($packageRoots | Where-Object {
                         $packageFullPath.StartsWith($_ + '\', [StringComparison]::OrdinalIgnoreCase)
                     }).Count -gt 0
-                    if (-not $packageAllowed) { throw 'La ruta del paquete aprovisionado no pertenece a un almacen de Windows permitido.' }
+                    if (-not $packageAllowed) { throw (Get-AegisString 'apps.bloat_err_prov_path') }
                     Add-AppxProvisionedPackage -Online -PackagePath $packageFullPath -SkipLicense -ErrorAction Stop | Out-Null
                     $restoredProvisioning = $true
                 }
             }
             if (-not $restoredCurrentUser -and -not $restoredProvisioning) {
-                throw 'Los archivos originales del paquete ya no estan presentes. Reinstala la app desde Microsoft Store o Winget.'
+                throw (Get-AegisString 'apps.bloat_err_pkg_missing')
             }
             [void](Complete-AegisOperationJournal -Journal $journal -Status 'Completed' -Results @(
                 [ordered]@{ CurrentUser=$restoredCurrentUser; Provisioned=$restoredProvisioning }
             ))
-            $dataWarning = if ([bool]$manifest.CurrentUserDataDeleted) { "`n`nLos datos de usuario eliminados no se pueden recuperar." } else { '' }
-            [System.Windows.Forms.MessageBox]::Show("Restauracion completada. Usuario actual: $restoredCurrentUser; aprovisionamiento: $restoredProvisioning.$dataWarning", 'Restaurar AppX', 0, 64) | Out-Null
+            $dataWarning = if ([bool]$manifest.CurrentUserDataDeleted) { Get-AegisString 'apps.bloat_restore_data_lost' } else { '' }
+            [System.Windows.Forms.MessageBox]::Show((Get-AegisString 'apps.bloat_restore_ok' $restoredCurrentUser $restoredProvisioning $dataWarning), (Get-AegisString 'apps.bloat_btn_restore_app'), 0, 64) | Out-Null
             & $PerformScan
         } catch {
             if ($journal) { [void](Complete-AegisOperationJournal -Journal $journal -Status 'Failed' -Results @([ordered]@{ Error=$_.Exception.Message })) }
-            [System.Windows.Forms.MessageBox]::Show("No fue posible restaurar la aplicacion: $($_.Exception.Message)", 'Error', 0, 16) | Out-Null
+            [System.Windows.Forms.MessageBox]::Show((Get-AegisString 'apps.bloat_restore_err' $_.Exception.Message), (Get-AegisString 'common.error'), 0, 16) | Out-Null
         }
     })
 
@@ -585,14 +585,14 @@ function Show-BloatwareMenu {
             }
         }
 
-        if ($appsToRemove.Count -eq 0) { [System.Windows.Forms.MessageBox]::Show("No hay apps seleccionadas.", "Aviso", 0, 48) | Out-Null; return }
+        if ($appsToRemove.Count -eq 0) { [System.Windows.Forms.MessageBox]::Show((Get-AegisString 'apps.bloat_none_selected'), (Get-AegisString 'common.notice'), 0, 48) | Out-Null; return }
 
         if ($chkDeepClean.Checked) {
-            $deepWarning = "Tambien se borraran los datos de estas aplicaciones para el usuario actual. Esos datos no forman parte de la restauracion y no se pueden recuperar.`n`nContinuar?"
-            if ([System.Windows.Forms.MessageBox]::Show($deepWarning, "Datos no recuperables", 4, 48) -ne 'Yes') { return }
+            $deepWarning = Get-AegisString 'apps.bloat_deep_warning'
+            if ([System.Windows.Forms.MessageBox]::Show($deepWarning, (Get-AegisString 'apps.bloat_deep_title'), 4, 48) -ne 'Yes') { return }
         }
 
-        if ([System.Windows.Forms.MessageBox]::Show("Eliminar $($appsToRemove.Count) aplicaciones?`n`nEsta accion no se puede deshacer facilmente.", "Confirmar", 4, 32) -ne 'Yes') { return }
+        if ([System.Windows.Forms.MessageBox]::Show((Get-AegisString 'apps.bloat_remove_confirm' $appsToRemove.Count), (Get-AegisString 'common.confirm'), 4, 32) -ne 'Yes') { return }
 
         & $SetBloatBusy -Busy $true
         $progressBar.Style = "Continuous"
@@ -614,13 +614,13 @@ function Show-BloatwareMenu {
 
             foreach ($appEntry in $appsToRemove) {
                 $app = $appEntry.Obj
-                $lblStatus.Text = "Eliminando ($($count + 1)/$($appsToRemove.Count)): $($app.Name)"
+                $lblStatus.Text = Get-AegisString 'apps.bloat_removing_progress' ($count + 1) $appsToRemove.Count $app.Name
                 $lblStatus.ForeColor = [System.Drawing.Color]::Cyan
                 $form.Refresh()
                 [System.Windows.Forms.Application]::DoEvents()
 
                 try {
-                    if ($appEntry.Status -eq 'Protected') { throw "La aplicacion esta marcada como protegida." }
+                    if ($appEntry.Status -eq 'Protected') { throw (Get-AegisString 'apps.bloat_err_protected') }
                     $provisioned = @(Get-AppxProvisionedPackage -Online -ErrorAction Stop | Where-Object { $_.DisplayName -eq $app.Name })
                     $appManifest = [ordered]@{
                         SchemaVersion=1; Name=$app.Name; PackageFullName=$app.PackageFullName
@@ -652,7 +652,7 @@ function Show-BloatwareMenu {
                     foreach ($row in $grid.Rows) {
                         if ($row.Cells["DisplayName"].Value -eq $app.Name) {
                             $row.DefaultCellStyle.ForeColor = [System.Drawing.Color]::Gray
-                            $row.Cells["StatusDesc"].Value = "ELIMINADO"
+                            $row.Cells["StatusDesc"].Value = Get-AegisString 'apps.bloat_row_removed'
                             $row.Cells["Check"].Value = $false
                             $row.Cells["Check"].ReadOnly = $true
                         }
@@ -683,9 +683,9 @@ function Show-BloatwareMenu {
 
         # Re-escanear para actualizar la cache y la tabla inmediatamente tras desinstalar
         & $PerformScan
-        $lblStatus.Text = "Proceso finalizado. Aplicaciones listadas: $($grid.Rows.Count)"
+        $lblStatus.Text = Get-AegisString 'apps.bloat_status_done' $grid.Rows.Count
         $lblStatus.ForeColor = [System.Drawing.Color]::LightGreen
-        [System.Windows.Forms.MessageBox]::Show("Resultado: $successCount eliminadas, $errorCount errores.", "Aplicaciones", 0, $(if ($errorCount -eq 0) { 64 } else { 48 })) | Out-Null
+        [System.Windows.Forms.MessageBox]::Show((Get-AegisString 'apps.bloat_remove_result' $successCount $errorCount), (Get-AegisString 'apps.bloat_msg_apps_title'), 0, $(if ($errorCount -eq 0) { 64 } else { 48 })) | Out-Null
     })
 
     Set-AegisWindowTheme -Form $form
@@ -703,7 +703,7 @@ function Manage-StartupApps {
 
     # --- 1. CONFIGURACION DEL FORMULARIO ---
     $form = New-Object System.Windows.Forms.Form
-    $form.Text = "Aegis Phoenix - Gestor de Inicio"
+    $form.Text = Get-AegisString 'apps.startup_form_title'
     $form.Size = New-Object System.Drawing.Size(1000, 750)
     $form.StartPosition = "CenterScreen"
     $form.FormBorderStyle = "FixedDialog"
@@ -810,14 +810,14 @@ function Manage-StartupApps {
             }
             return $true
         } catch {
-            Write-Warning "Error eliminando: $_"
+            Write-Warning (Get-AegisString 'apps.startup_warn_delete' $_)
             return $false
         }
     }
 
     # --- 3. UI SUPERIOR (BUSQUEDA AÑADIDA) ---
     $lblTitle = New-Object System.Windows.Forms.Label
-    $lblTitle.Text = "Programas de Inicio"
+    $lblTitle.Text = Get-AegisString 'apps.startup_lbl_title'
     $lblTitle.Font = New-Object System.Drawing.Font("Segoe UI", 12, [System.Drawing.FontStyle]::Bold)
     $lblTitle.Location = New-Object System.Drawing.Point(20, 15)
     $lblTitle.AutoSize = $true
@@ -825,7 +825,7 @@ function Manage-StartupApps {
 
     # Label Busqueda
     $lblSearch = New-Object System.Windows.Forms.Label
-    $lblSearch.Text = "Buscar:"
+    $lblSearch.Text = Get-AegisString 'apps.lbl_search'
     $lblSearch.Location = New-Object System.Drawing.Point(350, 23)
     $lblSearch.AutoSize = $true
     $lblSearch.Font = New-Object System.Drawing.Font("Segoe UI", 10, [System.Drawing.FontStyle]::Bold)
@@ -841,7 +841,7 @@ function Manage-StartupApps {
     $form.Controls.Add($txtSearch)
 
     $btnRefresh = New-Object System.Windows.Forms.Button
-    $btnRefresh.Text = "Refrescar"
+    $btnRefresh.Text = Get-AegisString 'apps.startup_btn_refresh'
     $btnRefresh.Location = New-Object System.Drawing.Point(830, 18)
     $btnRefresh.Size = New-Object System.Drawing.Size(130, 28)
     $btnRefresh.BackColor = [System.Drawing.Color]::FromArgb(60, 60, 60)
@@ -877,34 +877,34 @@ function Manage-StartupApps {
 
     # Columnas (Sin acentos)
     $colCheck = New-Object System.Windows.Forms.DataGridViewCheckBoxColumn
-    $colCheck.HeaderText = "X"
+    $colCheck.HeaderText = Get-AegisString 'apps.col_check'
     $colCheck.Width = 30
     $colCheck.Name = "Check"
     $grid.Columns.Add($colCheck) | Out-Null
 
     $colName = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
-    $colName.HeaderText = "Nombre"
+    $colName.HeaderText = Get-AegisString 'apps.startup_col_name'
     $colName.Name = "Name"
     $colName.ReadOnly = $true
     $colName.Width = 250
     $grid.Columns.Add($colName) | Out-Null
 
     $colStatus = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
-    $colStatus.HeaderText = "Estado"
+    $colStatus.HeaderText = Get-AegisString 'apps.startup_col_status'
     $colStatus.Name = "Status"
     $colStatus.ReadOnly = $true
     $colStatus.Width = 100
     $grid.Columns.Add($colStatus) | Out-Null
 
     $colType = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
-    $colType.HeaderText = "Ubicacion / Origen"
+    $colType.HeaderText = Get-AegisString 'apps.startup_col_origin'
     $colType.Name = "Type"
     $colType.ReadOnly = $true
     $colType.Width = 150
     $grid.Columns.Add($colType) | Out-Null
 
     $colCmd = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
-    $colCmd.HeaderText = "Comando"
+    $colCmd.HeaderText = Get-AegisString 'apps.startup_col_command'
     $colCmd.Name = "Command"
     $colCmd.ReadOnly = $true
     $grid.Columns.Add($colCmd) | Out-Null
@@ -913,7 +913,7 @@ function Manage-StartupApps {
 
     # --- 5. PANEL DE DETALLES ---
     $grpDet = New-Object System.Windows.Forms.GroupBox
-    $grpDet.Text = "Detalle del Comando Completo"
+    $grpDet.Text = Get-AegisString 'apps.startup_grp_details'
     $grpDet.ForeColor = [System.Drawing.Color]::Silver
     $grpDet.Location = New-Object System.Drawing.Point(20, 500)
     $grpDet.Size = New-Object System.Drawing.Size(940, 70)
@@ -932,7 +932,7 @@ function Manage-StartupApps {
     
     # Boton Habilitar
     $btnEnable = New-Object System.Windows.Forms.Button
-    $btnEnable.Text = "HABILITAR"
+    $btnEnable.Text = Get-AegisString 'apps.startup_btn_enable'
     $btnEnable.Location = New-Object System.Drawing.Point(280, 590)
     $btnEnable.Size = New-Object System.Drawing.Size(200, 40)
     $btnEnable.BackColor = [System.Drawing.Color]::SeaGreen
@@ -943,7 +943,7 @@ function Manage-StartupApps {
 
     # Boton Deshabilitar
     $btnDisable = New-Object System.Windows.Forms.Button
-    $btnDisable.Text = "DESHABILITAR"
+    $btnDisable.Text = Get-AegisString 'apps.startup_btn_disable'
     $btnDisable.Location = New-Object System.Drawing.Point(500, 590)
     $btnDisable.Size = New-Object System.Drawing.Size(200, 40)
     $btnDisable.BackColor = [System.Drawing.Color]::Orange # Naranja para precaucion
@@ -954,7 +954,7 @@ function Manage-StartupApps {
 
     # Boton Eliminar (Nuevo)
     $btnDelete = New-Object System.Windows.Forms.Button
-    $btnDelete.Text = "ELIMINAR"
+    $btnDelete.Text = Get-AegisString 'apps.startup_btn_delete'
     $btnDelete.Location = New-Object System.Drawing.Point(720, 590)
     $btnDelete.Size = New-Object System.Drawing.Size(240, 40)
     $btnDelete.BackColor = [System.Drawing.Color]::Maroon # Rojo oscuro peligro
@@ -964,7 +964,7 @@ function Manage-StartupApps {
     $form.Controls.Add($btnDelete)
 
     $btnSelectAll = New-Object System.Windows.Forms.Button
-    $btnSelectAll.Text = "Marcar Todo"
+    $btnSelectAll.Text = Get-AegisString 'apps.startup_btn_select_all'
     $btnSelectAll.Location = New-Object System.Drawing.Point(20, 595)
     $btnSelectAll.Size = New-Object System.Drawing.Size(120, 30)
     $btnSelectAll.BackColor = [System.Drawing.Color]::FromArgb(60, 60, 60)
@@ -972,7 +972,7 @@ function Manage-StartupApps {
     $form.Controls.Add($btnSelectAll)
 
     $btnRestoreDeleted = New-Object System.Windows.Forms.Button
-    $btnRestoreDeleted.Text = "Restaurar eliminado"
+    $btnRestoreDeleted.Text = Get-AegisString 'apps.startup_btn_restore_deleted'
     $btnRestoreDeleted.Location = New-Object System.Drawing.Point(20, 635)
     $btnRestoreDeleted.Size = New-Object System.Drawing.Size(180, 30)
     $btnRestoreDeleted.BackColor = [System.Drawing.Color]::Teal
@@ -981,7 +981,7 @@ function Manage-StartupApps {
     $form.Controls.Add($btnRestoreDeleted)
 
     $lblStartupStatus = New-Object System.Windows.Forms.Label
-    $lblStartupStatus.Text = "Listo."
+    $lblStartupStatus.Text = Get-AegisString 'apps.startup_status_ready'
     $lblStartupStatus.Location = New-Object System.Drawing.Point(220, 642)
     $lblStartupStatus.AutoSize = $true
     $lblStartupStatus.ForeColor = [System.Drawing.Color]::Yellow
@@ -1017,7 +1017,7 @@ function Manage-StartupApps {
         $grid.Rows.Clear()
         if ($isFullScan) {
             & $SetStartupBusy -Busy $true
-            $lblStartupStatus.Text = "Escaneando programas de inicio..."
+            $lblStartupStatus.Text = Get-AegisString 'apps.startup_status_scanning'
             $lblStartupStatus.ForeColor = [System.Drawing.Color]::Yellow
             $progressBarStartup.Style = "Marquee"
             $progressBarStartup.MarqueeAnimationSpeed = 30
@@ -1050,7 +1050,7 @@ function Manage-StartupApps {
                             $valKind = [string]$regKeyObj.GetValueKind($valName)
                             $statusCheck = & $GetStartupStateSmart -Hive $loc.Base -Type $loc.Type -Name $valName
                             $items += [PSCustomObject]@{
-                                Name = $valName; Command = [string]$rawVal; Origin = "Registro ($($loc.Base))"
+                                Name = $valName; Command = [string]$rawVal; Origin = (Get-AegisString 'apps.startup_origin_registry' $loc.Base)
                                 InternalType = "Registry"; RegBase = $loc.Base; RegPath = $loc.P; ApprovedType = $loc.Type
                                 RegValueKind = $valKind; Status = $statusCheck
                             }
@@ -1071,7 +1071,7 @@ function Manage-StartupApps {
                     Get-ChildItem $loc.P -File -ErrorAction SilentlyContinue | ForEach-Object {
                         $statusCheck = & $GetStartupStateSmart -Hive $loc.Base -Type "StartupFolder" -Name $_.Name
                         $items += [PSCustomObject]@{
-                            Name = $_.Name; Command = $_.FullName; Origin = "Carpeta ($($loc.Base))"
+                            Name = $_.Name; Command = $_.FullName; Origin = (Get-AegisString 'apps.startup_origin_folder' $loc.Base)
                             InternalType = "Folder"; RegBase = $loc.Base; RegPath = $loc.P; ApprovedType = "StartupFolder"; Status = $statusCheck
                         }
                     }
@@ -1088,7 +1088,7 @@ function Manage-StartupApps {
                 $act = ($_.Actions | Select-Object -First 1)
                 $cmd = "$($act.Execute) $($act.Arguments)"
                 $items += [PSCustomObject]@{
-                    Name = $_.TaskName; Command = $cmd; Origin = "Tarea Programada"
+                    Name = $_.TaskName; Command = $cmd; Origin = (Get-AegisString 'apps.startup_origin_task')
                     InternalType = "Task"; RegBase = ""; RegPath = $_.TaskPath
                     Status = if ($_.State -eq 'Disabled') { 'Disabled' } else { 'Enabled' }
                 }
@@ -1118,14 +1118,14 @@ function Manage-StartupApps {
             $row.Cells["Command"].Value = $item.Command
             
             if ($item.Status -eq 'Enabled') {
-                $row.Cells["Status"].Value = "Habilitado"
+                $row.Cells["Status"].Value = Get-AegisString 'apps.startup_status_enabled'
                 $row.Cells["Status"].Style.ForeColor = [System.Drawing.Color]::LightGreen
             } elseif ($item.Status -eq 'Disabled') {
-                $row.Cells["Status"].Value = "Deshabilitado"
+                $row.Cells["Status"].Value = Get-AegisString 'apps.startup_status_disabled'
                 $row.DefaultCellStyle.ForeColor = [System.Drawing.Color]::Gray
                 $row.Cells["Status"].Style.ForeColor = [System.Drawing.Color]::Salmon
             } else {
-                $row.Cells["Status"].Value = "Desconocido"
+                $row.Cells["Status"].Value = Get-AegisString 'apps.startup_status_unknown'
                 $row.Cells["Status"].Style.ForeColor = [System.Drawing.Color]::Gold
             }
         }
@@ -1141,7 +1141,7 @@ function Manage-StartupApps {
                 $form.Cursor = [System.Windows.Forms.Cursors]::Default
             }
         }
-        $lblStartupStatus.Text = "Elementos de inicio listados: $($grid.Rows.Count)"
+        $lblStartupStatus.Text = Get-AegisString 'apps.startup_status_listed' $grid.Rows.Count
         $lblStartupStatus.ForeColor = [System.Drawing.Color]::LightGreen
         $grid.ClearSelection()
         $txtCommand.Text = ""
@@ -1187,14 +1187,14 @@ function Manage-StartupApps {
     $btnRestoreDeleted.Add_Click({
         $backupRoot = Join-Path (Split-Path -Parent $PSScriptRoot) 'Backup\StartupItems'
         if (-not (Test-Path -LiteralPath $backupRoot)) {
-            [System.Windows.Forms.MessageBox]::Show('No existen respaldos de elementos eliminados.', 'Restaurar', 0, 48) | Out-Null
+            [System.Windows.Forms.MessageBox]::Show((Get-AegisString 'apps.startup_restore_none'), (Get-AegisString 'apps.startup_restore_title'), 0, 48) | Out-Null
             return
         }
         $dialog = New-Object System.Windows.Forms.OpenFileDialog
         $selectedFile = $null
         try {
             $dialog.InitialDirectory = $backupRoot
-            $dialog.Filter = 'Manifiestos de inicio (Startup_*.json)|Startup_*.json'
+            $dialog.Filter = Get-AegisString 'apps.startup_restore_filter'
             if ($dialog.ShowDialog() -ne 'OK') { return }
             $selectedFile = $dialog.FileName
         } finally {
@@ -1202,21 +1202,21 @@ function Manage-StartupApps {
         }
         try {
             $manifest = Get-Content -LiteralPath $selectedFile -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
-            if ([int]$manifest.SchemaVersion -ne 1 -or -not $manifest.Type -or -not $manifest.Name) { throw 'Manifiesto invalido o incompatible.' }
+            if ([int]$manifest.SchemaVersion -ne 1 -or -not $manifest.Type -or -not $manifest.Name) { throw (Get-AegisString 'apps.startup_err_manifest_invalid') }
             $backupRootFull = [IO.Path]::GetFullPath($backupRoot).TrimEnd('\')
             switch ($manifest.Type) {
                 'Task' {
                     if ([string]$manifest.Name -match '[\\/:*?"<>|]' -or [string]$manifest.RegPath -notmatch '^\\') {
-                        throw 'Ruta de tarea no valida en el manifiesto.'
+                        throw (Get-AegisString 'apps.startup_err_task_path')
                     }
                     $payloadFull = [IO.Path]::GetFullPath([string]$manifest.BackupPayload)
                     if (-not $payloadFull.StartsWith($backupRootFull + '\', [StringComparison]::OrdinalIgnoreCase)) {
-                        throw 'El XML de respaldo debe residir dentro de Backup\StartupItems.'
+                        throw (Get-AegisString 'apps.startup_err_task_xml_dir')
                     }
                     $xmlDoc = Read-AegisSafeXml -Path $payloadFull
                     if ($xmlDoc.DocumentElement.LocalName -ne 'Task' -or
                         $xmlDoc.DocumentElement.NamespaceURI -ne 'http://schemas.microsoft.com/windows/2004/02/mit/task') {
-                        throw 'El archivo XML no corresponde al esquema valido de tarea programada.'
+                        throw (Get-AegisString 'apps.startup_err_task_xml_schema')
                     }
                     $xml = Get-Content -LiteralPath $payloadFull -Raw -ErrorAction Stop
                     Register-ScheduledTask -TaskName ([string]$manifest.Name) -TaskPath ([string]$manifest.RegPath) -Xml $xml -Force -ErrorAction Stop | Out-Null
@@ -1224,7 +1224,7 @@ function Manage-StartupApps {
                 'Folder' {
                     $payloadFull = [IO.Path]::GetFullPath([string]$manifest.BackupPayload)
                     if (-not $payloadFull.StartsWith($backupRootFull + '\', [StringComparison]::OrdinalIgnoreCase)) {
-                        throw 'El archivo respaldado debe residir dentro de Backup\StartupItems.'
+                        throw (Get-AegisString 'apps.startup_err_folder_dir')
                     }
                     $targetFull = [IO.Path]::GetFullPath([string]$manifest.Command)
                     $allowedStartupDirs = @(
@@ -1233,7 +1233,7 @@ function Manage-StartupApps {
                     )
                     $targetDirFull = [IO.Path]::GetDirectoryName($targetFull).TrimEnd('\')
                     if ($allowedStartupDirs -notcontains $targetDirFull) {
-                        throw 'El destino de restauracion no pertenece a una carpeta Startup de Windows.'
+                        throw (Get-AegisString 'apps.startup_err_folder_dest')
                     }
                     if (-not (Test-Path -LiteralPath $targetDirFull)) { New-Item -Path $targetDirFull -ItemType Directory -Force -ErrorAction Stop | Out-Null }
                     Copy-Item -LiteralPath $payloadFull -Destination $targetFull -Force -ErrorAction Stop
@@ -1245,7 +1245,7 @@ function Manage-StartupApps {
                         'HKLM:\SOFTWARE\Wow6432Node\Microsoft\Windows\CurrentVersion\Run'
                     )
                     if ($allowedRunPaths -notcontains [string]$manifest.RegPath) {
-                        throw "La ruta de registro '$($manifest.RegPath)' no esta permitida para restauracion de inicio."
+                        throw (Get-AegisString 'apps.startup_err_reg_path' $manifest.RegPath)
                     }
                     $regType = if ($manifest.PSObject.Properties['RegValueKind'] -and $manifest.RegValueKind -in @('String','ExpandString')) { [string]$manifest.RegValueKind } else { 'String' }
                     if (-not (Test-Path -LiteralPath $manifest.RegPath)) { New-Item -Path $manifest.RegPath -Force -ErrorAction Stop | Out-Null }
@@ -1258,13 +1258,13 @@ function Manage-StartupApps {
                         Set-ItemProperty -LiteralPath $approvedPath -Name $manifest.Name -Value ([Convert]::FromBase64String([string]$manifest.ApprovedBytesBase64)) -Type Binary -Force -ErrorAction Stop
                     }
                 }
-                default { throw "Tipo de respaldo no compatible: $($manifest.Type)" }
+                default { throw (Get-AegisString 'apps.startup_err_backup_type' $manifest.Type) }
             }
             $startupState.RawList = @()
             & $LoadData
-            [System.Windows.Forms.MessageBox]::Show("'$($manifest.Name)' fue restaurado.", 'Restaurar', 0, 64) | Out-Null
+            [System.Windows.Forms.MessageBox]::Show((Get-AegisString 'apps.startup_restore_ok' $manifest.Name), (Get-AegisString 'apps.startup_restore_title'), 0, 64) | Out-Null
         } catch {
-            [System.Windows.Forms.MessageBox]::Show("No se pudo restaurar: $($_.Exception.Message)", 'Error', 0, 16) | Out-Null
+            [System.Windows.Forms.MessageBox]::Show((Get-AegisString 'apps.startup_restore_err' $_.Exception.Message), (Get-AegisString 'common.error'), 0, 16) | Out-Null
         }
     })
 
@@ -1284,8 +1284,8 @@ function Manage-StartupApps {
 
         # Advertencia especial para Eliminar
         if ($Action -eq 'Delete') {
-            $msg = "Estas seguro de eliminar $($targets.Count) elementos?`n`nSe guardara una copia en la carpeta Backup antes de cada eliminacion."
-            if ([System.Windows.Forms.MessageBox]::Show($msg, "Confirmacion de Eliminacion", 4, 48) -ne 'Yes') { return }
+            $msg = Get-AegisString 'apps.startup_delete_confirm' $targets.Count
+            if ([System.Windows.Forms.MessageBox]::Show($msg, (Get-AegisString 'apps.startup_delete_confirm_title'), 4, 48) -ne 'Yes') { return }
         }
 
         & $SetStartupBusy -Busy $true
@@ -1298,7 +1298,7 @@ function Manage-StartupApps {
         $errorCount = 0
         try {
             foreach ($item in $targets) {
-                $lblStartupStatus.Text = "Procesando ($($doneCount + 1)/$($targets.Count)): $($item.Name)..."
+                $lblStartupStatus.Text = Get-AegisString 'apps.startup_processing' ($doneCount + 1) $targets.Count $item.Name
                 $lblStartupStatus.ForeColor = [System.Drawing.Color]::Cyan
                 $form.Refresh()
                 [System.Windows.Forms.Application]::DoEvents()
@@ -1338,7 +1338,7 @@ function Manage-StartupApps {
         }
         $startupState.RawList = @()
         & $LoadData
-        [System.Windows.Forms.MessageBox]::Show("Resultado: $successCount correctos, $errorCount errores.", "Inicio", 0, $(if ($errorCount -eq 0) { 64 } else { 48 })) | Out-Null
+        [System.Windows.Forms.MessageBox]::Show((Get-AegisString 'apps.startup_result' $successCount $errorCount), (Get-AegisString 'apps.startup_result_title'), 0, $(if ($errorCount -eq 0) { 64 } else { 48 })) | Out-Null
     }
 
     $btnEnable.Add_Click({ & $ApplyChange -Action 'Enable' })
