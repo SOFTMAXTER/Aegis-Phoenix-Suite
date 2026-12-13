@@ -49,6 +49,13 @@ function Manage-SystemServices {
         }
     }
 
+    if (-not (Get-Command -Name 'Get-AegisAvailablePresets' -ErrorAction SilentlyContinue)) {
+        $presetsModPath = Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) 'Modulo-Presets.ps1'
+        if (Test-Path -LiteralPath $presetsModPath -PathType Leaf) {
+            try { . $presetsModPath } catch {}
+        }
+    }
+
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
 
@@ -76,7 +83,7 @@ function Manage-SystemServices {
     # --- 1. CONFIGURACION DEL FORMULARIO (ESTILO OSCURO) ---
     $form = New-Object System.Windows.Forms.Form
     $form.Text = Get-AegisString 'services.form_title'
-    $form.Size = New-Object System.Drawing.Size(950, 700) # Ligeramente mas ancho para acomodar la busqueda
+    $form.Size = New-Object System.Drawing.Size(950, 736) # Espacio para barra de presets y busqueda
     $form.StartPosition = "CenterScreen"
     $form.FormBorderStyle = "FixedDialog"
     $form.MaximizeBox = $false
@@ -140,9 +147,79 @@ function Manage-SystemServices {
     $btnRefresh.FlatStyle = "Flat"
     $form.Controls.Add($btnRefresh)
 
+    # -- BARRA DE PRESETS --
+    $lblPreset = New-Object System.Windows.Forms.Label
+    $lblPreset.Text = Get-AegisString 'presets.lbl_preset'
+    $lblPreset.Location = New-Object System.Drawing.Point(20, 60)
+    $lblPreset.AutoSize = $true
+    $lblPreset.Font = New-Object System.Drawing.Font("Segoe UI", 10, [System.Drawing.FontStyle]::Bold)
+    $form.Controls.Add($lblPreset)
+
+    $cmbPreset = New-Object System.Windows.Forms.ComboBox
+    $cmbPreset.Location = New-Object System.Drawing.Point(100, 57)
+    $cmbPreset.Width = 250
+    $cmbPreset.DropDownStyle = "DropDownList"
+    $cmbPreset.BackColor = [System.Drawing.Color]::FromArgb(45, 45, 48)
+    $cmbPreset.ForeColor = [System.Drawing.Color]::Cyan
+    $cmbPreset.FlatStyle = "Flat"
+    $form.Controls.Add($cmbPreset)
+
+    $btnApplyPreset = New-Object System.Windows.Forms.Button
+    $btnApplyPreset.Text = Get-AegisString 'presets.btn_mark_preset'
+    $btnApplyPreset.Location = New-Object System.Drawing.Point(365, 55)
+    $btnApplyPreset.Size = New-Object System.Drawing.Size(120, 26)
+    $btnApplyPreset.BackColor = [System.Drawing.Color]::FromArgb(0, 102, 164)
+    $btnApplyPreset.ForeColor = [System.Drawing.Color]::White
+    $btnApplyPreset.FlatStyle = "Flat"
+    $form.Controls.Add($btnApplyPreset)
+
+    $btnSavePreset = New-Object System.Windows.Forms.Button
+    $btnSavePreset.Text = Get-AegisString 'presets.btn_save_preset'
+    $btnSavePreset.Location = New-Object System.Drawing.Point(495, 55)
+    $btnSavePreset.Size = New-Object System.Drawing.Size(135, 26)
+    $btnSavePreset.BackColor = [System.Drawing.Color]::FromArgb(60, 60, 60)
+    $btnSavePreset.ForeColor = [System.Drawing.Color]::White
+    $btnSavePreset.FlatStyle = "Flat"
+    $form.Controls.Add($btnSavePreset)
+
+    $btnLoadPreset = New-Object System.Windows.Forms.Button
+    $btnLoadPreset.Text = Get-AegisString 'presets.btn_load_json'
+    $btnLoadPreset.Location = New-Object System.Drawing.Point(640, 55)
+    $btnLoadPreset.Size = New-Object System.Drawing.Size(135, 26)
+    $btnLoadPreset.BackColor = [System.Drawing.Color]::FromArgb(60, 60, 60)
+    $btnLoadPreset.ForeColor = [System.Drawing.Color]::White
+    $btnLoadPreset.FlatStyle = "Flat"
+    $form.Controls.Add($btnLoadPreset)
+
+    $btnClearChecks = New-Object System.Windows.Forms.Button
+    $btnClearChecks.Text = Get-AegisString 'presets.btn_clear_checks'
+    $btnClearChecks.Location = New-Object System.Drawing.Point(785, 55)
+    $btnClearChecks.Size = New-Object System.Drawing.Size(125, 26)
+    $btnClearChecks.BackColor = [System.Drawing.Color]::FromArgb(60, 60, 60)
+    $btnClearChecks.ForeColor = [System.Drawing.Color]::White
+    $btnClearChecks.FlatStyle = "Flat"
+    $form.Controls.Add($btnClearChecks)
+
+    $presetByIndex = [System.Collections.Generic.List[object]]::new()
+    $RefreshPresetsCombo = {
+        $cmbPreset.Items.Clear()
+        $presetByIndex.Clear()
+        $cmbPreset.Items.Add((Get-AegisString 'presets.cmb_placeholder')) | Out-Null
+        [void]$presetByIndex.Add($null)
+        if (Get-Command -Name 'Get-AegisAvailablePresets' -ErrorAction SilentlyContinue) {
+            foreach ($pr in @(Get-AegisAvailablePresets -Scope 'Services')) {
+                $prefix = if ($pr.IsBuiltIn) { '' } else { '[Custom] ' }
+                $cmbPreset.Items.Add("$prefix$($pr.DisplayName) ($($pr.ServiceNames.Count))") | Out-Null
+                [void]$presetByIndex.Add($pr)
+            }
+        }
+        $cmbPreset.SelectedIndex = 0
+    }
+    & $RefreshPresetsCombo
+
     # --- 3. DATAGRIDVIEW (TABLA CENTRAL) ---
     $grid = New-Object System.Windows.Forms.DataGridView
-    $grid.Location = New-Object System.Drawing.Point(20, 60)
+    $grid.Location = New-Object System.Drawing.Point(20, 96)
     $grid.Size = New-Object System.Drawing.Size(890, 400)
     $grid.BackgroundColor = [System.Drawing.Color]::FromArgb(45, 45, 48)
     $grid.BorderStyle = "None"
@@ -215,7 +292,7 @@ function Manage-SystemServices {
     $grpDesc = New-Object System.Windows.Forms.GroupBox
     $grpDesc.Text = Get-AegisString 'services.grp_desc'
     $grpDesc.ForeColor = [System.Drawing.Color]::Silver
-    $grpDesc.Location = New-Object System.Drawing.Point(20, 470)
+    $grpDesc.Location = New-Object System.Drawing.Point(20, 506)
     $grpDesc.Size = New-Object System.Drawing.Size(890, 80)
     $form.Controls.Add($grpDesc)
 
@@ -229,7 +306,7 @@ function Manage-SystemServices {
     # --- 5. BOTONES DE ACCION ---
     $btnDisable = New-Object System.Windows.Forms.Button
     $btnDisable.Text = Get-AegisString 'services.btn_disable'
-    $btnDisable.Location = New-Object System.Drawing.Point(650, 560)
+    $btnDisable.Location = New-Object System.Drawing.Point(650, 596)
     $btnDisable.Size = New-Object System.Drawing.Size(260, 40)
     $btnDisable.BackColor = [System.Drawing.Color]::Crimson
     $btnDisable.ForeColor = [System.Drawing.Color]::White
@@ -239,7 +316,7 @@ function Manage-SystemServices {
 
     $btnRestore = New-Object System.Windows.Forms.Button
     $btnRestore.Text = Get-AegisString 'services.btn_restore'
-    $btnRestore.Location = New-Object System.Drawing.Point(380, 560)
+    $btnRestore.Location = New-Object System.Drawing.Point(380, 596)
     $btnRestore.Size = New-Object System.Drawing.Size(260, 40)
     $btnRestore.BackColor = [System.Drawing.Color]::FromArgb(60, 60, 60)
     $btnRestore.ForeColor = [System.Drawing.Color]::LightGreen
@@ -248,7 +325,7 @@ function Manage-SystemServices {
 
     $btnSelectAll = New-Object System.Windows.Forms.Button
     $btnSelectAll.Text = Get-AegisString 'services.btn_select_all'
-    $btnSelectAll.Location = New-Object System.Drawing.Point(20, 565)
+    $btnSelectAll.Location = New-Object System.Drawing.Point(20, 601)
     $btnSelectAll.Size = New-Object System.Drawing.Size(120, 30)
     $btnSelectAll.BackColor = [System.Drawing.Color]::FromArgb(60, 60, 60)
     $btnSelectAll.FlatStyle = "Flat"
@@ -256,13 +333,13 @@ function Manage-SystemServices {
 
     $lblStatus = New-Object System.Windows.Forms.Label
     $lblStatus.Text = Get-AegisString 'services.status_ready'
-    $lblStatus.Location = New-Object System.Drawing.Point(20, 608)
+    $lblStatus.Location = New-Object System.Drawing.Point(20, 644)
     $lblStatus.AutoSize = $true
     $lblStatus.ForeColor = [System.Drawing.Color]::Yellow
     $form.Controls.Add($lblStatus)
 
     $progressBar = New-Object System.Windows.Forms.ProgressBar
-    $progressBar.Location = New-Object System.Drawing.Point(20, 630)
+    $progressBar.Location = New-Object System.Drawing.Point(20, 666)
     $progressBar.Size = New-Object System.Drawing.Size(890, 12)
     $progressBar.Style = "Continuous"
     $progressBar.Visible = $false
@@ -344,12 +421,17 @@ function Manage-SystemServices {
     $SetBusy = {
         param([bool]$Busy)
         $enabled = -not $Busy
-        $btnDisable.Enabled   = $enabled
-        $btnRestore.Enabled   = $enabled
-        $btnSelectAll.Enabled = $enabled
-        $btnRefresh.Enabled   = $enabled
-        $cmbCategory.Enabled  = $enabled
-        $txtSearch.Enabled    = $enabled
+        $btnDisable.Enabled     = $enabled
+        $btnRestore.Enabled     = $enabled
+        $btnSelectAll.Enabled   = $enabled
+        $btnRefresh.Enabled     = $enabled
+        $cmbCategory.Enabled    = $enabled
+        $txtSearch.Enabled      = $enabled
+        $cmbPreset.Enabled      = $enabled
+        $btnApplyPreset.Enabled = $enabled
+        $btnSavePreset.Enabled  = $enabled
+        $btnLoadPreset.Enabled  = $enabled
+        $btnClearChecks.Enabled = $enabled
         $form.Cursor = if ($Busy) { [System.Windows.Forms.Cursors]::WaitCursor } else { [System.Windows.Forms.Cursors]::Default }
     }
 
@@ -406,6 +488,99 @@ function Manage-SystemServices {
             if (-not $row.Cells["Check"].ReadOnly) { $row.Cells["Check"].Value = $true }
         }
         $grid.ResumeLayout()
+    })
+
+    $ApplyServicePresetSelection = {
+        param([object]$PresetObj)
+        if ($null -eq $PresetObj -or @($PresetObj.ServiceNames).Count -eq 0) {
+            [System.Windows.Forms.MessageBox]::Show($form, (Get-AegisString 'presets.msg_no_services_in_preset'), (Get-AegisString 'common.notice'), 0, 48) | Out-Null
+            return
+        }
+        if ($cmbCategory.SelectedIndex -ne 0 -or -not [string]::IsNullOrEmpty($txtSearch.Text)) {
+            $txtSearch.Text = ''
+            $cmbCategory.SelectedIndex = 0
+            & $RenderGrid
+        }
+        $targetSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        foreach ($sn in @($PresetObj.ServiceNames)) { [void]$targetSet.Add(([string]$sn).Trim()) }
+
+        $marked = 0
+        $skipped = 0
+        $grid.SuspendLayout()
+        foreach ($row in $grid.Rows) {
+            $svcKey = [string]$row.Cells["Name"].Value
+            if ($targetSet.Contains($svcKey)) {
+                if (-not $row.Cells["Check"].ReadOnly) {
+                    $row.Cells["Check"].Value = $true
+                    $marked++
+                } else {
+                    $skipped++
+                }
+            } else {
+                if (-not $row.Cells["Check"].ReadOnly) { $row.Cells["Check"].Value = $false }
+            }
+        }
+        $grid.ResumeLayout()
+        $lblStatus.ForeColor = [System.Drawing.Color]::Cyan
+        $lblStatus.Text = Get-AegisString 'presets.status_marked_services' $PresetObj.DisplayName $marked $skipped
+    }
+
+    $btnApplyPreset.Add_Click({
+        $idx = $cmbPreset.SelectedIndex
+        if ($idx -le 0 -or $idx -ge $presetByIndex.Count) {
+            [System.Windows.Forms.MessageBox]::Show($form, (Get-AegisString 'presets.msg_select_preset'), (Get-AegisString 'common.notice'), 0, 48) | Out-Null
+            return
+        }
+        & $ApplyServicePresetSelection -PresetObj $presetByIndex[$idx]
+    })
+
+    $btnSavePreset.Add_Click({
+        $grid.EndEdit()
+        $selectedSvcs = [System.Collections.Generic.List[string]]::new()
+        foreach ($row in $grid.Rows) {
+            if (-not $row.Cells["Check"].ReadOnly -and $row.Cells["Check"].Value -eq $true) {
+                [void]$selectedSvcs.Add([string]$row.Cells["Name"].Value)
+            }
+        }
+        if ($selectedSvcs.Count -eq 0) {
+            [System.Windows.Forms.MessageBox]::Show($form, (Get-AegisString 'presets.msg_check_services_to_save'), (Get-AegisString 'common.notice'), 0, 48) | Out-Null
+            return
+        }
+        $meta = Show-AegisSavePresetDialog -OwnerForm $form
+        if ($null -eq $meta) { return }
+        try {
+            $savedPath = Save-AegisCustomPreset -Name $meta.Name -Description $meta.Description -ServiceNames @($selectedSvcs)
+            & $RefreshPresetsCombo
+            $lblStatus.ForeColor = [System.Drawing.Color]::LightGreen
+            $lblStatus.Text = Get-AegisString 'presets.status_saved_gui' $savedPath
+        } catch {
+            [System.Windows.Forms.MessageBox]::Show($form, $_.Exception.Message, (Get-AegisString 'common.error'), 0, 16) | Out-Null
+        }
+    })
+
+    $btnLoadPreset.Add_Click({
+        $ofd = New-Object System.Windows.Forms.OpenFileDialog
+        $ofd.Filter = Get-AegisString 'presets.dlg_filter'
+        $pDir = if (Get-Command -Name 'Get-AegisPresetsDirectory' -ErrorAction SilentlyContinue) { Get-AegisPresetsDirectory } else { $null }
+        if ($pDir -and (Test-Path -LiteralPath $pDir -PathType Container)) { $ofd.InitialDirectory = $pDir }
+        if ($ofd.ShowDialog($form) -eq [System.Windows.Forms.DialogResult]::OK) {
+            try {
+                $loaded = Read-AegisPresetFile -Path $ofd.FileName
+                & $ApplyServicePresetSelection -PresetObj $loaded
+            } catch {
+                [System.Windows.Forms.MessageBox]::Show($form, $_.Exception.Message, (Get-AegisString 'common.error'), 0, 16) | Out-Null
+            }
+        }
+    })
+
+    $btnClearChecks.Add_Click({
+        $grid.SuspendLayout()
+        foreach ($row in $grid.Rows) {
+            if (-not $row.Cells["Check"].ReadOnly) { $row.Cells["Check"].Value = $false }
+        }
+        $grid.ResumeLayout()
+        $lblStatus.Text = Get-AegisString 'services.status_listed' $grid.Rows.Count
+        $lblStatus.ForeColor = [System.Drawing.Color]::LightGreen
     })
 
     # Funcion helper para aplicar cambios

@@ -15,7 +15,8 @@ It was created for IT administrators, support technicians, and Windows enthusias
 * **Deep Cleanup — Accessible `cleanmgr` Window (`Modulo-Limpieza.ps1`)**: New native `AegisCleanMgrWindowHelper` (`HWND_TOPMOST`) keeps Windows Disk Cleanup (`cleanmgr.exe`) from disappearing behind other windows when losing focus, restores it upon reactivating the main dialog, and adds a **"Show Windows Disk Cleanup"** button while running.
 * **Deep Cleanup — Live DISM Progress, `TiWorker` Detection & Safe Cancellation**: Real-time percentage tracking for `DISM /StartComponentCleanup`, background `TiWorker` `WinSxS` activity reporting with elapsed timer, extended timeout (`7200 s`), and a **"Cancel cleanup"** button with graceful shutdown and `Cancelled` status logging.
 * **Full Bilingual Internationalization (Spanish / English)**: New `Script\I18n.ps1` engine with automatic Windows locale detection on startup, live language switching under **Suite → Idioma / Language** persisted in `Config\settings.json`, bilingual `Y/N` & `S/N` prompt validation, and verified compatibility across both Windows PowerShell 5.1 and PowerShell 7.
-* **Complete Script & Catalog Coverage**: All 23 `.ps1` files and 4 catalogs wired to `Lang\es.json` and `Lang\en.json` (**2,224 keys per language** with 1:1 parity): 102 tweaks (language-invariant SHA-256 `StableId`), 71 services, 7 event solutions, and 16 categories resolved dynamically while keeping forensic logs and JSON schemas language-independent.
+* **Complete Script & Catalog Coverage**: All 25 `.ps1` files and 5 catalogs wired to `Lang\es.json` and `Lang\en.json` (**2,308 keys per language** with 1:1 parity): 102 tweaks (language-invariant SHA-256 `StableId`), 71 services, 5 built-in presets, 7 event solutions, and 16 categories resolved dynamically while keeping forensic logs and JSON schemas language-independent.
+* **Hybrid Profiles & Presets System (`Modulo-Presets.ps1` & `Catalogos\Presets.ps1`)**: Includes 5 built-in profiles (*Recommended (Safe)*, *Privacy & Anti-AI*, *Gaming & Low Latency*, *Laptop & Battery Life*, and *Classic & Clean Desktop*), an integrated preset toolbar with `.json` save/load inside the **Tweaks** and **Services** GUIs, and the new **Computer configuration → Profiles & presets** menu to apply full or partial profiles, capture the current machine state, import/export portable JSON presets, or revert changes while enforcing all safety guards.
 * **Full Proofreading & Bilingual Documentation**: Comprehensive spelling, diacritic, punctuation, and grammar review across `es.json` and `en.json`, plus bilingual documentation (`README.md`, `README.en.md`, `Lang\README_TRADUCCION.md`, and `Lang\README_TRADUCCION.en.md`).
 
 ## Key Features
@@ -25,7 +26,8 @@ It was created for IT administrators, support technicians, and Windows enthusias
 * **Robust Auto-Updater Module**: Checks GitHub for new releases on startup, downloads them, and installs updates safely while preserving system integrity.
 * **Automatic Privilege Elevation**: Verifies whether the script is running with Administrator rights and prompts for UAC elevation when needed.
 * **Full Activity Logging**: All operations are recorded in `Logs/Registro.log` for auditing.
-* **Dynamic Visual Tweak Manager**: Optimized GUI with live search and category filtering to apply performance, security, privacy, and Windows 11 UI tweaks.
+* **Reusable Profiles & Presets**: 5 built-in profiles plus custom `Config/Presets/*.json` saving/loading (language-independent via `StableId`), available both inside the Tweaks/Services GUIs and unified under **Profiles & presets**.
+* **Dynamic Visual Tweak Manager**: Optimized GUI with live search, category filtering, and a preset bar to mark, save, or load performance, security, privacy, and Windows 11 UI tweaks.
 * **Smart Services Manager**: Dedicated GUIs for Windows system and third-party services, with color-coded states and original configuration backup.
 * **Software Management with UniGetUI**: Download UniGetUI from its official site or install it automatically via `Winget` to manage app installs and updates graphically.
 * **100% Native Startup Manager**: GUI for managing startup items (Registry, Startup Folders, Scheduled Tasks), replicating Task Manager's binary approval state format.
@@ -69,6 +71,7 @@ It was created for IT administrators, support technicians, and Windows enthusias
         ├── Modulo-Eventos.ps1
         ├── Modulo-Inventario.ps1
         ├── Modulo-Limpieza.ps1
+        ├── Modulo-Presets.ps1
         ├── Modulo-Red.ps1
         ├── Modulo-Respaldos.ps1
         ├── Modulo-ReubicacionPerfil.ps1
@@ -83,6 +86,7 @@ It was created for IT administrators, support technicians, and Windows enthusias
             ├── Ajustes.ps1
             ├── Bloatware.ps1
             ├── EventSolutions.ps1
+            ├── Presets.ps1
             └── Servicios.ps1
     ```
 3.  Double-click **`AegisPhoenixSuite.exe`**. This launcher automatically requests Administrator (UAC) elevation and executes `Script\AegisPhoenixSuite.ps1` with `powershell.exe -NoProfile -ExecutionPolicy Bypass`. If the script cannot be found at that path, it displays an error dialog and exits.
@@ -123,6 +127,7 @@ On startup, the home menu provides keyboard navigation (`↑ ↓` to move, `Ente
 
 ### 4. Computer Configuration
 
+* **Profiles & presets**: Built-in and custom profiles (Tweaks + Services) with live-state capture, JSON import/export, and revert support (see details below).
 * **Windows tweaks**: System Tweak Manager (see details below).
 * **Manage drivers**: Driver Store Manager (see details below).
 * **System administration**: Submenu containing third-party scheduled tasks, user folder relocation, saved Wi-Fi profiles, and event log backup/clear (see details below).
@@ -135,6 +140,12 @@ On startup, the home menu provides keyboard navigation (`↑ ↓` to move, `Ente
 ---
 
 ## Tool Deep Dive
+
+### → Profiles & Presets (`Modulo-Presets.ps1`)
+
+* **5 Built-In Profiles**: *Recommended (Safe)*, *Privacy & Anti-AI*, *Gaming & Low Latency*, *Laptop & Battery Life*, and *Classic & Clean Desktop*.
+* **Tweaks & Services GUI Integration**: Top toolbar to pre-check any built-in or custom preset in the grid before reviewing/applying, save checked items to `Config/Presets/*.json`, load an external `.json` preset, or clear checks.
+* **Unified Multi-Module Management**: Under **Computer configuration → Profiles & presets**, apply tweaks + services together (or individually), capture the current system configuration, import/export language-independent `.json` files (`StableId` + canonical service names), or revert changes while keeping optional Restore Point creation, high-risk confirmation, service dependency checks, and operation journaling.
 
 ### → System Tweak Manager (Optimized GUI)
 

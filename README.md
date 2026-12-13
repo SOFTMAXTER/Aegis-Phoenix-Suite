@@ -15,7 +15,8 @@ Fue creado para administradores de TI, técnicos de soporte y entusiastas de Win
 * **Limpieza Profunda — Ventana de `cleanmgr` siempre accesible (`Modulo-Limpieza.ps1`)**: Nuevo ayudante nativo `AegisCleanMgrWindowHelper` (`HWND_TOPMOST`) que evita que el Liberador de espacio en disco (`cleanmgr.exe`) quede oculto detrás al perder el foco, lo restaura al reactivar la ventana principal e incorpora el botón **"Mostrar ventana de Windows"** cuando está en curso.
 * **Limpieza Profunda — Progreso en vivo, detección de `TiWorker` y cancelación segura**: Lectura en tiempo real del porcentaje de `DISM /StartComponentCleanup`, indicador de actividad de `TiWorker` sobre `WinSxS` con tiempo transcurrido, límite de espera ampliado (`7200 s`) y botón **"Cancelar limpieza"** con cierre controlado de procesos y registro `Cancelled` en la bitácora de operaciones.
 * **Internacionalización Completa (Español / Inglés)**: Nuevo motor `Script\I18n.ps1` con detección automática del idioma de Windows al iniciar, selector en vivo **Suite → Idioma / Language** con persistencia en `Config\settings.json`, validación bilingüe de respuestas (`S/N` y `Y/N`) y compatibilidad verificada tanto en Windows PowerShell 5.1 como en PowerShell 7.
-* **Cobertura Total en Scripts y Catálogos**: Los 23 archivos `.ps1` y 4 catálogos quedaron integrados con `Lang\es.json` y `Lang\en.json` (**2,224 claves por idioma** con paridad 1:1): 102 ajustes (`StableId` SHA-256 invariante entre idiomas), 71 servicios, 7 soluciones de eventos y 16 categorías resueltas dinámicamente, manteniendo intactos los logs forenses y esquemas JSON.
+* **Cobertura Total en Scripts y Catálogos**: Los 25 archivos `.ps1` y 5 catálogos quedaron integrados con `Lang\es.json` y `Lang\en.json` (**2,308 claves por idioma** con paridad 1:1): 102 ajustes (`StableId` SHA-256 invariante entre idiomas), 71 servicios, 5 presets integrados, 7 soluciones de eventos y 16 categorías resueltas dinámicamente, manteniendo intactos los logs forenses y esquemas JSON.
+* **Sistema Híbrido de Perfiles y Presets (`Modulo-Presets.ps1` y `Catalogos\Presets.ps1`)**: Incorpora 5 perfiles integrados (*Recomendado (Seguro)*, *Privacidad y Anti-IA*, *Gaming y Baja Latencia*, *Portátil y Autonomía* y *Escritorio Clásico y Limpio*), una barra de presets con guardado/carga `.json` dentro de las GUIs de **Ajustes** y **Servicios**, y el nuevo menú **Configuración del equipo → Perfiles y presets** para aplicar perfiles completos o parciales, capturar el estado actual, importar/exportar JSON o revertir cambios conservando todas las validaciones de seguridad.
 * **Revisión Ortográfica/Gramatical y Documentación Bilingüe**: Corrección exhaustiva de acentuación, signos de apertura (`¿`, `¡`), concordancia y estilo en `es.json` y `en.json`, junto con `README.md`, `README.en.md`, `Lang\README_TRADUCCION.md` y `Lang\README_TRADUCCION.en.md`.
 
 ## Características Principales
@@ -25,7 +26,8 @@ Fue creado para administradores de TI, técnicos de soporte y entusiastas de Win
 * **Módulo de Auto-Actualización Robusto**: Comprueba si hay una nueva versión en GitHub al iniciar, la descarga y la instala de forma segura preservando la integridad del sistema.
 * **Autoelevación de Privilegios**: El script verifica si se está ejecutando como Administrador y, de no ser así, solicita los permisos necesarios.
 * **Registro Completo de Actividad**: Todas las acciones se guardan en `Logs/Registro.log` para auditoría.
-* **Gestor de Ajustes Visual y Dinámico**: GUI optimizada con buscador y filtrado por categorías para aplicar tweaks de rendimiento, seguridad, privacidad y UI de Windows 11.
+* **Perfiles y Presets Reutilizables**: 5 perfiles integrados + guardado/carga de presets propios en `Config/Presets/*.json` (independientes del idioma por `StableId`), disponibles tanto en las GUIs de Ajustes/Servicios como de forma combinada en **Perfiles y presets**.
+* **Gestor de Ajustes Visual y Dinámico**: GUI optimizada con buscador, filtrado por categorías y barra de presets para marcar, guardar o cargar tweaks de rendimiento, seguridad, privacidad y UI de Windows 11.
 * **Gestor de Servicios Inteligente**: Interfaces gráficas dedicadas para servicios de sistema y de terceros, con diferenciación visual de estados y protección de configuración original.
 * **Gestión de Software con UniGetUI**: Descarga UniGetUI desde su sitio oficial o instálalo automáticamente con `Winget` para administrar actualizaciones e instalaciones desde su interfaz gráfica.
 * **Gestión de Inicio 100% Nativa**: GUI para administrar programas de inicio (Registro, Carpetas y Tareas) replicando los valores binarios del Administrador de Tareas.
@@ -69,6 +71,7 @@ Fue creado para administradores de TI, técnicos de soporte y entusiastas de Win
         ├── Modulo-Eventos.ps1
         ├── Modulo-Inventario.ps1
         ├── Modulo-Limpieza.ps1
+        ├── Modulo-Presets.ps1
         ├── Modulo-Red.ps1
         ├── Modulo-Respaldos.ps1
         ├── Modulo-ReubicacionPerfil.ps1
@@ -83,6 +86,7 @@ Fue creado para administradores de TI, técnicos de soporte y entusiastas de Win
             ├── Ajustes.ps1
             ├── Bloatware.ps1
             ├── EventSolutions.ps1
+            ├── Presets.ps1
             └── Servicios.ps1
     ```
 3.  Haz doble clic en **`AegisPhoenixSuite.exe`**. Es un lanzador que solicita automáticamente la elevación a Administrador (UAC) y ejecuta `Script\AegisPhoenixSuite.ps1` con `powershell.exe -NoProfile -ExecutionPolicy Bypass`. Si no encuentra el script en esa ruta, muestra un aviso de error y se cierra.
@@ -123,6 +127,7 @@ Al iniciar, se muestra el menú de inicio con navegación por teclado (`↑ ↓`
 
 ### 4. Configuración del Equipo
 
+* **Perfiles y presets**: Perfiles integrados y personalizados (Ajustes + Servicios) con captura de estado, exportación/importación JSON y reversión (ver detalle más abajo).
 * **Ajustes de Windows**: Gestor de Ajustes del Sistema (ver detalle más abajo).
 * **Administrar controladores**: Gestión de Drivers (ver detalle más abajo).
 * **Administración del sistema**: Submenú con tareas programadas, reubicación de carpetas, perfiles Wi-Fi y registros de eventos (ver detalle más abajo).
@@ -135,6 +140,12 @@ Al iniciar, se muestra el menú de inicio con navegación por teclado (`↑ ↓`
 ---
 
 ## Detalle de las Herramientas
+
+### → Perfiles y Presets (`Modulo-Presets.ps1`)
+
+* **5 Perfiles Integrados**: *Recomendado (Seguro)*, *Privacidad y Anti-IA*, *Gaming y Baja Latencia*, *Portátil y Autonomía* y *Escritorio Clásico y Limpio*.
+* **Integración en GUIs de Ajustes y Servicios**: Barra superior para premarcar cualquier preset en la lista antes de revisar/aplicar, guardar la selección actual como JSON en `Config/Presets/`, cargar un archivo `.json` o limpiar marcas.
+* **Gestión Multi-Módulo y Portabilidad**: Desde **Configuración del equipo → Perfiles y presets** puedes aplicar ajustes + servicios juntos (o por separado), capturar la configuración activa del equipo, importar/exportar archivos `.json` independientes del idioma (`StableId` + nombres canónicos) y revertir cambios conservando punto de restauración opcional, confirmación de riesgo alto, detección de dependencias y bitácora de operaciones.
 
 ### → Gestor de Ajustes del Sistema (GUI Optimizada)
 

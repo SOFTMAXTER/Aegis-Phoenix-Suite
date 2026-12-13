@@ -590,13 +590,20 @@ function Show-TweakManagerMenu {
         }
     }
 
+    if (-not (Get-Command -Name 'Get-AegisAvailablePresets' -ErrorAction SilentlyContinue)) {
+        $presetsModPath = Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) 'Modulo-Presets.ps1'
+        if (Test-Path -LiteralPath $presetsModPath -PathType Leaf) {
+            try { . $presetsModPath } catch {}
+        }
+    }
+
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
 
     # --- 1. FORMULARIO ---
     $form = New-Object System.Windows.Forms.Form
     $form.Text = Get-AegisTweakText -Key 'tweaks.window_title' -Fallback 'Aegis Phoenix - Gestor de Ajustes'
-    $form.Size = New-Object System.Drawing.Size(980, 720)
+    $form.Size = New-Object System.Drawing.Size(980, 756)
     $form.StartPosition = "CenterScreen"
     $form.FormBorderStyle = "FixedDialog"
     $form.MaximizeBox = $false
@@ -663,9 +670,79 @@ function Show-TweakManagerMenu {
     $btnRefresh.FlatStyle = "Flat"
     $form.Controls.Add($btnRefresh)
 
+    # -- BARRA DE PRESETS --
+    $lblPreset = New-Object System.Windows.Forms.Label
+    $lblPreset.Text = Get-AegisTweakText -Key 'presets.lbl_preset' -Fallback 'Preset:'
+    $lblPreset.Location = New-Object System.Drawing.Point(20, 60)
+    $lblPreset.AutoSize = $true
+    $lblPreset.Font = New-Object System.Drawing.Font("Segoe UI", 10, [System.Drawing.FontStyle]::Bold)
+    $form.Controls.Add($lblPreset)
+
+    $cmbPreset = New-Object System.Windows.Forms.ComboBox
+    $cmbPreset.Location = New-Object System.Drawing.Point(100, 57)
+    $cmbPreset.Width = 250
+    $cmbPreset.DropDownStyle = "DropDownList"
+    $cmbPreset.BackColor = [System.Drawing.Color]::FromArgb(45, 45, 48)
+    $cmbPreset.ForeColor = [System.Drawing.Color]::Cyan
+    $cmbPreset.FlatStyle = "Flat"
+    $form.Controls.Add($cmbPreset)
+
+    $btnApplyPreset = New-Object System.Windows.Forms.Button
+    $btnApplyPreset.Text = Get-AegisTweakText -Key 'presets.btn_mark_preset' -Fallback 'Marcar Preset'
+    $btnApplyPreset.Location = New-Object System.Drawing.Point(365, 55)
+    $btnApplyPreset.Size = New-Object System.Drawing.Size(125, 26)
+    $btnApplyPreset.BackColor = [System.Drawing.Color]::FromArgb(0, 102, 164)
+    $btnApplyPreset.ForeColor = [System.Drawing.Color]::White
+    $btnApplyPreset.FlatStyle = "Flat"
+    $form.Controls.Add($btnApplyPreset)
+
+    $btnSavePreset = New-Object System.Windows.Forms.Button
+    $btnSavePreset.Text = Get-AegisTweakText -Key 'presets.btn_save_preset' -Fallback 'Guardar Preset...'
+    $btnSavePreset.Location = New-Object System.Drawing.Point(500, 55)
+    $btnSavePreset.Size = New-Object System.Drawing.Size(140, 26)
+    $btnSavePreset.BackColor = [System.Drawing.Color]::FromArgb(60, 60, 60)
+    $btnSavePreset.ForeColor = [System.Drawing.Color]::White
+    $btnSavePreset.FlatStyle = "Flat"
+    $form.Controls.Add($btnSavePreset)
+
+    $btnLoadPreset = New-Object System.Windows.Forms.Button
+    $btnLoadPreset.Text = Get-AegisTweakText -Key 'presets.btn_load_json' -Fallback 'Cargar JSON...'
+    $btnLoadPreset.Location = New-Object System.Drawing.Point(650, 55)
+    $btnLoadPreset.Size = New-Object System.Drawing.Size(140, 26)
+    $btnLoadPreset.BackColor = [System.Drawing.Color]::FromArgb(60, 60, 60)
+    $btnLoadPreset.ForeColor = [System.Drawing.Color]::White
+    $btnLoadPreset.FlatStyle = "Flat"
+    $form.Controls.Add($btnLoadPreset)
+
+    $btnClearChecks = New-Object System.Windows.Forms.Button
+    $btnClearChecks.Text = Get-AegisTweakText -Key 'presets.btn_clear_checks' -Fallback 'Desmarcar'
+    $btnClearChecks.Location = New-Object System.Drawing.Point(800, 55)
+    $btnClearChecks.Size = New-Object System.Drawing.Size(140, 26)
+    $btnClearChecks.BackColor = [System.Drawing.Color]::FromArgb(60, 60, 60)
+    $btnClearChecks.ForeColor = [System.Drawing.Color]::White
+    $btnClearChecks.FlatStyle = "Flat"
+    $form.Controls.Add($btnClearChecks)
+
+    $presetByIndex = [System.Collections.Generic.List[object]]::new()
+    $RefreshPresetsCombo = {
+        $cmbPreset.Items.Clear()
+        $presetByIndex.Clear()
+        $cmbPreset.Items.Add((Get-AegisTweakText -Key 'presets.cmb_placeholder' -Fallback '--- Seleccionar preset ---')) | Out-Null
+        [void]$presetByIndex.Add($null)
+        if (Get-Command -Name 'Get-AegisAvailablePresets' -ErrorAction SilentlyContinue) {
+            foreach ($pr in @(Get-AegisAvailablePresets -Scope 'Tweaks')) {
+                $prefix = if ($pr.IsBuiltIn) { '' } else { '[Custom] ' }
+                $cmbPreset.Items.Add("$prefix$($pr.DisplayName) ($($pr.TweakIds.Count))") | Out-Null
+                [void]$presetByIndex.Add($pr)
+            }
+        }
+        $cmbPreset.SelectedIndex = 0
+    }
+    & $RefreshPresetsCombo
+
     # --- 3. DATAGRIDVIEW OPTIMIZADO ---
     $grid = New-Object System.Windows.Forms.DataGridView
-    $grid.Location = New-Object System.Drawing.Point(20, 60)
+    $grid.Location = New-Object System.Drawing.Point(20, 96)
     $grid.Size = New-Object System.Drawing.Size(920, 420)
     $grid.BackgroundColor = [System.Drawing.Color]::FromArgb(45, 45, 48)
     $grid.BorderStyle = "None"
@@ -732,7 +809,7 @@ function Show-TweakManagerMenu {
     $grpDesc = New-Object System.Windows.Forms.GroupBox
     $grpDesc.Text = Get-AegisTweakText -Key 'tweaks.grp_details' -Fallback 'Detalles'
     $grpDesc.ForeColor = [System.Drawing.Color]::LightGray
-    $grpDesc.Location = New-Object System.Drawing.Point(20, 490)
+    $grpDesc.Location = New-Object System.Drawing.Point(20, 526)
     $grpDesc.Size = New-Object System.Drawing.Size(920, 80)
     $form.Controls.Add($grpDesc)
 
@@ -745,7 +822,7 @@ function Show-TweakManagerMenu {
 
     # --- 5. BARRA DE PROGRESO Y BOTONES ---
     $progressBar = New-Object System.Windows.Forms.ProgressBar
-    $progressBar.Location = New-Object System.Drawing.Point(20, 575)
+    $progressBar.Location = New-Object System.Drawing.Point(20, 611)
     $progressBar.Size = New-Object System.Drawing.Size(920, 12)
     $progressBar.Style = "Continuous"
     $progressBar.Visible = $false
@@ -753,7 +830,7 @@ function Show-TweakManagerMenu {
 
     $btnEnable = New-Object System.Windows.Forms.Button
     $btnEnable.Text = Get-AegisTweakText -Key 'tweaks.btn_enable' -Fallback 'ACTIVAR / OPTIMIZAR'
-    $btnEnable.Location = New-Object System.Drawing.Point(680, 594)
+    $btnEnable.Location = New-Object System.Drawing.Point(680, 630)
     $btnEnable.Size = New-Object System.Drawing.Size(260, 40)
     $btnEnable.BackColor = [System.Drawing.Color]::SeaGreen
     $btnEnable.ForeColor = [System.Drawing.Color]::White
@@ -763,7 +840,7 @@ function Show-TweakManagerMenu {
 
     $btnRestore = New-Object System.Windows.Forms.Button
     $btnRestore.Text = Get-AegisTweakText -Key 'tweaks.btn_restore' -Fallback 'RESTAURAR RESPALDO'
-    $btnRestore.Location = New-Object System.Drawing.Point(400, 594)
+    $btnRestore.Location = New-Object System.Drawing.Point(400, 630)
     $btnRestore.Size = New-Object System.Drawing.Size(260, 40)
     $btnRestore.BackColor = [System.Drawing.Color]::FromArgb(60, 60, 60)
     $btnRestore.ForeColor = [System.Drawing.Color]::White
@@ -772,14 +849,14 @@ function Show-TweakManagerMenu {
 
     $btnSelectAll = New-Object System.Windows.Forms.Button
     $btnSelectAll.Text = Get-AegisTweakText -Key 'tweaks.btn_select_all' -Fallback 'Marcar Todo'
-    $btnSelectAll.Location = New-Object System.Drawing.Point(20, 599)
+    $btnSelectAll.Location = New-Object System.Drawing.Point(20, 635)
     $btnSelectAll.Size = New-Object System.Drawing.Size(120, 30)
     $btnSelectAll.BackColor = [System.Drawing.Color]::FromArgb(60, 60, 60)
     $btnSelectAll.FlatStyle = "Flat"
     $form.Controls.Add($btnSelectAll)
 
     $lblInfo = New-Object System.Windows.Forms.Label
-    $lblInfo.Location = New-Object System.Drawing.Point(20, 642)
+    $lblInfo.Location = New-Object System.Drawing.Point(20, 678)
     $lblInfo.AutoSize = $true
     $lblInfo.ForeColor = [System.Drawing.Color]::Orange
     $form.Controls.Add($lblInfo)
@@ -864,12 +941,17 @@ function Show-TweakManagerMenu {
     $SetBusy = {
         param([bool]$Busy)
         $enabled = -not $Busy
-        $btnEnable.Enabled    = $enabled
-        $btnRestore.Enabled   = $enabled
-        $btnSelectAll.Enabled = $enabled
-        $btnRefresh.Enabled   = $enabled
-        $cmbCategory.Enabled  = $enabled
-        $txtSearch.Enabled    = $enabled
+        $btnEnable.Enabled      = $enabled
+        $btnRestore.Enabled     = $enabled
+        $btnSelectAll.Enabled   = $enabled
+        $btnRefresh.Enabled     = $enabled
+        $cmbCategory.Enabled    = $enabled
+        $txtSearch.Enabled      = $enabled
+        $cmbPreset.Enabled      = $enabled
+        $btnApplyPreset.Enabled = $enabled
+        $btnSavePreset.Enabled  = $enabled
+        $btnLoadPreset.Enabled  = $enabled
+        $btnClearChecks.Enabled = $enabled
         $form.Cursor = if ($Busy) { [System.Windows.Forms.Cursors]::WaitCursor } else { [System.Windows.Forms.Cursors]::Default }
     }
 
@@ -947,6 +1029,98 @@ function Show-TweakManagerMenu {
             if (-not $row.Cells["Check"].ReadOnly) { $row.Cells["Check"].Value = $true }
         }
         $grid.ResumeLayout()
+    })
+
+    $ApplyTweakPresetSelection = {
+        param([object]$PresetObj)
+        if ($null -eq $PresetObj -or @($PresetObj.TweakIds).Count -eq 0) {
+            [System.Windows.Forms.MessageBox]::Show($form, (Get-AegisTweakText -Key 'presets.msg_no_tweaks_in_preset' -Fallback 'Este preset no incluye ajustes para marcar.'), (Get-AegisTweakText -Key 'common.notice' -Fallback 'Aviso'), 0, 48) | Out-Null
+            return
+        }
+        if ($cmbCategory.SelectedIndex -ne 0 -or -not [string]::IsNullOrEmpty($txtSearch.Text)) {
+            $txtSearch.Text = ''
+            $cmbCategory.SelectedIndex = 0
+            & $RenderGrid
+        }
+        $targetSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        foreach ($tid in @($PresetObj.TweakIds)) { [void]$targetSet.Add(([string]$tid).Trim()) }
+
+        $marked = 0
+        $skipped = 0
+        $grid.SuspendLayout()
+        foreach ($row in $grid.Rows) {
+            $id = [string]$row.Tag
+            if ($targetSet.Contains($id)) {
+                if (-not $row.Cells["Check"].ReadOnly) {
+                    $row.Cells["Check"].Value = $true
+                    $marked++
+                } else {
+                    $skipped++
+                }
+            } else {
+                if (-not $row.Cells["Check"].ReadOnly) { $row.Cells["Check"].Value = $false }
+            }
+        }
+        $grid.ResumeLayout()
+        $lblInfo.ForeColor = [System.Drawing.Color]::Cyan
+        $lblInfo.Text = Get-AegisTweakText -Key 'presets.status_marked_tweaks' -Fallback "Preset '{0}': {1} ajuste(s) marcado(s) ({2} N/A omitidos)." -FormatArgs @($PresetObj.DisplayName, $marked, $skipped)
+    }
+
+    $btnApplyPreset.Add_Click({
+        $idx = $cmbPreset.SelectedIndex
+        if ($idx -le 0 -or $idx -ge $presetByIndex.Count) {
+            [System.Windows.Forms.MessageBox]::Show($form, (Get-AegisTweakText -Key 'presets.msg_select_preset' -Fallback 'Selecciona primero un preset de la lista.'), (Get-AegisTweakText -Key 'common.notice' -Fallback 'Aviso'), 0, 48) | Out-Null
+            return
+        }
+        & $ApplyTweakPresetSelection -PresetObj $presetByIndex[$idx]
+    })
+
+    $btnSavePreset.Add_Click({
+        $grid.EndEdit()
+        $selectedIds = [System.Collections.Generic.List[string]]::new()
+        foreach ($row in $grid.Rows) {
+            if (-not $row.Cells["Check"].ReadOnly -and $row.Cells["Check"].Value -eq $true) {
+                [void]$selectedIds.Add([string]$row.Tag)
+            }
+        }
+        if ($selectedIds.Count -eq 0) {
+            [System.Windows.Forms.MessageBox]::Show($form, (Get-AegisTweakText -Key 'presets.msg_check_items_to_save' -Fallback 'Marca al menos un ajuste antes de guardar un preset.'), (Get-AegisTweakText -Key 'common.notice' -Fallback 'Aviso'), 0, 48) | Out-Null
+            return
+        }
+        $meta = Show-AegisSavePresetDialog -OwnerForm $form
+        if ($null -eq $meta) { return }
+        try {
+            $savedPath = Save-AegisCustomPreset -Name $meta.Name -Description $meta.Description -TweakIds @($selectedIds)
+            & $RefreshPresetsCombo
+            $lblInfo.ForeColor = [System.Drawing.Color]::LightGreen
+            $lblInfo.Text = Get-AegisTweakText -Key 'presets.status_saved_gui' -Fallback "Preset guardado: '{0}'" -FormatArgs @($savedPath)
+        } catch {
+            [System.Windows.Forms.MessageBox]::Show($form, $_.Exception.Message, (Get-AegisTweakText -Key 'common.error' -Fallback 'Error'), 0, 16) | Out-Null
+        }
+    })
+
+    $btnLoadPreset.Add_Click({
+        $ofd = New-Object System.Windows.Forms.OpenFileDialog
+        $ofd.Filter = Get-AegisTweakText -Key 'presets.dlg_filter' -Fallback 'Presets JSON (*.json)|*.json'
+        $pDir = if (Get-Command -Name 'Get-AegisPresetsDirectory' -ErrorAction SilentlyContinue) { Get-AegisPresetsDirectory } else { $null }
+        if ($pDir -and (Test-Path -LiteralPath $pDir -PathType Container)) { $ofd.InitialDirectory = $pDir }
+        if ($ofd.ShowDialog($form) -eq [System.Windows.Forms.DialogResult]::OK) {
+            try {
+                $loaded = Read-AegisPresetFile -Path $ofd.FileName
+                & $ApplyTweakPresetSelection -PresetObj $loaded
+            } catch {
+                [System.Windows.Forms.MessageBox]::Show($form, $_.Exception.Message, (Get-AegisTweakText -Key 'common.error' -Fallback 'Error'), 0, 16) | Out-Null
+            }
+        }
+    })
+
+    $btnClearChecks.Add_Click({
+        $grid.SuspendLayout()
+        foreach ($row in $grid.Rows) {
+            if (-not $row.Cells["Check"].ReadOnly) { $row.Cells["Check"].Value = $false }
+        }
+        $grid.ResumeLayout()
+        $lblInfo.Text = ''
     })
 
     # Logica de Aplicacion

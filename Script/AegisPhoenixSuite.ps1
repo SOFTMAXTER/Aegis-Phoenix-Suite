@@ -1336,6 +1336,7 @@ function Get-AegisNavigationSections {
             @{ Value='Manage-ThirdPartyServices';  Label=(Get-AegisString 'menu.sections.apps_svc_3p_label');   Hint=(Get-AegisString 'menu.sections.apps_svc_3p_hint') }
         ) }
         @{ Value='CONFIG'; Label=(Get-AegisString 'menu.sections.config_label'); Hint=(Get-AegisString 'menu.sections.config_hint'); LastIndex=0; Items=@(
+            @{ Value='Show-AegisPresetsMenu'; Label=(Get-AegisString 'menu.sections.config_presets_label'); Hint=(Get-AegisString 'menu.sections.config_presets_hint') }
             @{ Value='Show-TweakManagerMenu'; Label=(Get-AegisString 'menu.sections.config_tweaks_label');  Hint=(Get-AegisString 'menu.sections.config_tweaks_hint') }
             @{ Value='Show-DriverMenu';       Label=(Get-AegisString 'menu.sections.config_drivers_label'); Hint=(Get-AegisString 'menu.sections.config_drivers_hint') }
             @{ Value='Show-AdminMenu';        Label=(Get-AegisString 'menu.sections.config_admin_label');   Hint=(Get-AegisString 'menu.sections.config_admin_hint') }
@@ -1641,6 +1642,7 @@ try {
         . "$PSScriptRoot\Catalogos\Servicios.ps1"
         . "$PSScriptRoot\Catalogos\Bloatware.ps1"
         . "$PSScriptRoot\Catalogos\EventSolutions.ps1"
+        if (Test-Path -LiteralPath "$PSScriptRoot\Catalogos\Presets.ps1" -PathType Leaf) { . "$PSScriptRoot\Catalogos\Presets.ps1" }
     }
     catch {
         Write-Error (Get-AegisString 'startup.catalog_error1')
