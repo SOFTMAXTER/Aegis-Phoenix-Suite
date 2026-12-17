@@ -765,10 +765,6 @@
         "d": "Prevents Microsoft Edge from sending diagnostic and usage data to Microsoft. Requires restarting Edge.",
         "n": "Disable Microsoft Edge Telemetry (Policy)"
       },
-      "A1A4E930FEBD2075": {
-        "d": "Shows each open window with its own label on the taskbar instead of grouping them by application (Windows 10 and 11 23H2-26H2).",
-        "n": "Never Combine Taskbar Buttons (Show Labels)"
-      },
       "A2C1C35A56C866A9": {
         "d": "Disables the 'Click to Do' on-screen text/image analysis feature via official Windows AI policies (Windows 11 24H2-26H2).",
         "n": "Disable 'Click to Do' (On-Screen AI - 24H2 to 26H2)"

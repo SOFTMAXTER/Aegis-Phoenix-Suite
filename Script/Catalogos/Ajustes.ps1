@@ -2459,18 +2459,6 @@ $script:SystemTweaks = @(
         RestartNeeded  = "Explorer"
     },
     [PSCustomObject]@{
-        Name           = "No Combinar Botones de la Barra de Tareas (Mostrar Etiquetas)"
-        Category       = "Comportamiento del Sistema y UI"
-        Description    = "Muestra cada ventana abierta con su etiqueta individual en la barra de tareas en lugar de agruparlas por aplicacion (Windows 10 y 11 23H2-26H2)."
-        Method         = "Registry"
-        RegistryPath   = "Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
-        RegistryKey    = "TaskbarGlomLevel"
-        EnabledValue   = 2
-        DefaultValue   = 0
-        RegistryType   = "DWord"
-        RestartNeeded  = "Explorer"
-    },
-    [PSCustomObject]@{
         Name           = "Mostrar Segundos en el Reloj de la Barra de Tareas"
         Category       = "Comportamiento del Sistema y UI"
         Description    = "Muestra los segundos en el reloj del area de notificacion. Muy util para soporte tecnico y correlacion de eventos en logs."

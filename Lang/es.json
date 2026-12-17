@@ -765,10 +765,6 @@
         "d": "Impide que Microsoft Edge envie datos de diagnóstico y uso a Microsoft. Requiere reiniciar Edge.",
         "n": "Deshabilitar Telemetría de Microsoft Edge (Directiva)"
       },
-      "A1A4E930FEBD2075": {
-        "d": "Muestra cada ventana abierta con su etiqueta individual en la barra de tareas en lugar de agruparlas por aplicación (Windows 10 y 11 23H2-26H2).",
-        "n": "No Combinar Botones de la Barra de Tareas (Mostrar Etiquetas)"
-      },
       "A2C1C35A56C866A9": {
         "d": "Desactiva la función de análisis de texto/imágenes en pantalla 'Click to Do' mediante directivas oficiales de Windows AI (Windows 11 24H2-26H2).",
         "n": "Deshabilitar 'Click to Do' (IA en Pantalla - 24H2 a 26H2)"
