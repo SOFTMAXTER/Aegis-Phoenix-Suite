@@ -558,7 +558,7 @@
         "n": "Controlar Windows Update (sin drivers, diferir funciones)"
       },
       "2C883E8FFDF344D1": {
-        "d": "Mueve el boton de Inicio y los iconos a la izquierda, restaurando el flujo de trabajo clásico. (Solo aplica en Windows 11).",
+        "d": "Mueve el botón de Inicio y los iconos a la izquierda, restaurando el flujo de trabajo clásico. (Solo aplica en Windows 11).",
         "n": "Alineación Clásica de Barra de Tareas (Izquierda)"
       },
       "308718E099475F30": {
@@ -610,11 +610,11 @@
         "n": "Desactivar Experiencias Personalizadas con Datos de Diagnóstico"
       },
       "53C9E0C1204FE4E5": {
-        "d": "ADVERTENCIA: Desactiva por directiva el uso de datos biométricos (huella, rostro). Esto rompera el inicio de sesión con Windows Hello.",
+        "d": "ADVERTENCIA: Desactiva por directiva el uso de datos biométricos (huella, rostro). Esto romperá el inicio de sesión con Windows Hello.",
         "n": "Deshabilitar Biometría (Inhabilita Windows Hello)"
       },
       "53FF426CBD32A808": {
-        "d": "Desactiva el estrangulamiento energético de hilos en segundo plano y CPUs hibridas para reducir micro-cortes en escritorio/gaming. (Protegido: Advierte en portátiles).",
+        "d": "Desactiva el estrangulamiento energético de hilos en segundo plano y CPUs híbridas para reducir micro-cortes en escritorio/gaming. (Protegido: Advierte en portátiles).",
         "n": "Desactivar Limitación de Energía (Power Throttling)"
       },
       "5510031259DB296F": {
@@ -707,7 +707,7 @@
       },
       "83801CE817EA23E6": {
         "d": "Desactiva la IA de Copilot en Edge, oculta el botón de Bing/Copilot y bloquea la barra lateral contenedora.",
-        "n": "Desactivar Boton Copilot y Barra Lateral en Edge (Definitivo)"
+        "n": "Desactivar Botón Copilot y Barra Lateral en Edge (Definitivo)"
       },
       "83B433D69E0FECE1": {
         "d": "Evita que todas las ventanas se minimicen accidentalmente si mueves el mouse rápidamente mientras arrastras una ventana.",

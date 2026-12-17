@@ -198,7 +198,7 @@ $script:SystemTweaks = @(
                 $conflictList += (Get-AegisString 'catalog.tweak_msgs.vbs_conflict_wsl')
                 $hasConflict = $true
             }
-            if ((Get-WindowsOptionalFeature -Online -FeatureName "Containers" -ErrorAction SilentlyContinue).State -eq 'Enabled') {
+            if ([string](Get-WindowsOptionalFeature -Online -FeatureName "Containers" -ErrorAction SilentlyContinue).State -in @('Enabled', 'EnablePending')) {
                 $conflictList += (Get-AegisString 'catalog.tweak_msgs.vbs_conflict_docker')
                 $hasConflict = $true
             }
@@ -1309,7 +1309,7 @@ $script:SystemTweaks = @(
             $featName = "SMB1Protocol"
             $feat = Get-WindowsOptionalFeature -Online -FeatureName $featName -ErrorAction SilentlyContinue
             
-            if ($feat -and $feat.State -eq 'Enabled') {
+            if ($feat -and [string]$feat.State -in @('Enabled', 'EnablePending', 'PartiallyInstalled')) {
                 Write-Host (Get-AegisString 'catalog.tweak_msgs.smbv1_disabling') -ForegroundColor Yellow
                 Disable-WindowsOptionalFeature -Online -FeatureName $featName -NoRestart -ErrorAction Stop | Out-Null
                 Write-Host (Get-AegisString 'catalog.tweak_msgs.smbv1_disabled') -ForegroundColor Green
@@ -1329,7 +1329,7 @@ $script:SystemTweaks = @(
 			try {
 				$feature = Get-WindowsOptionalFeature -Online -FeatureName SMB1Protocol -ErrorAction Stop;
                 # Esta "Activado" el TWEAK (es decir, seguro) si el protocolo esta Disabled o no existe
-				return ($null -eq $feature -or $feature.State -eq 'Disabled')
+				return ($null -eq $feature -or [string]$feature.State -in @('Disabled', 'DisablePending', 'DisabledWithPayloadRemoved'))
 			} catch {
 				return 'NotApplicable' 
             }
@@ -1349,7 +1349,7 @@ $script:SystemTweaks = @(
                 # Verificamos estado sin lanzar errores
                 $feat = Get-WindowsOptionalFeature -Online -FeatureName $name -ErrorAction SilentlyContinue
                 
-                if ($feat -and $feat.State -eq 'Enabled') {
+                if ($feat -and [string]$feat.State -in @('Enabled', 'EnablePending', 'PartiallyInstalled')) {
                     Write-Host (Get-AegisString 'catalog.tweak_msgs.psv2_disabling' $name) -ForegroundColor Yellow
                     Disable-WindowsOptionalFeature -Online -FeatureName $name -NoRestart -ErrorAction SilentlyContinue | Out-Null
                 }
@@ -1368,7 +1368,7 @@ $script:SystemTweaks = @(
             try {
                 # Consideramos que el ajuste esta "Activado" (Seguro) si no existe o esta Disabled
                 $feat = Get-WindowsOptionalFeature -Online -FeatureName "MicrosoftWindowsPowerShellV2" -ErrorAction Stop
-                return ($null -eq $feat -or $feat.State -eq 'Disabled')
+                return ($null -eq $feat -or [string]$feat.State -in @('Disabled', 'DisablePending', 'DisabledWithPayloadRemoved'))
             } catch {
                 return 'NotApplicable'
             }
